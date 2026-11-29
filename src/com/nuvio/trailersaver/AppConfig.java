@@ -53,6 +53,15 @@ public class AppConfig {
 
     public static final int[] IDLE_MINUTES = { 2, 3, 5, 10 };
 
+    public static final int[] CLOCK_SIZES = { 36, 42, 48, 56, 64 };
+    public static final String[] CLOCK_SIZE_LABELS = {
+        "Small", "Compact", "Medium", "Large", "Extra Large"
+    };
+
+    public static final String[] CLOCK_WEIGHT_LABELS = {
+        "Thin", "Light", "Regular", "Medium", "Bold"
+    };
+
     public static final String OK_ACTION_NUVIO = "nuvio";
     public static final String OK_ACTION_STREMIO = "stremio";
     public static final String OK_ACTION_YOUTUBE = "youtube";
@@ -76,6 +85,8 @@ public class AppConfig {
     public String genre = "All";
     public boolean muted = true;
     public boolean use24Hour = false;
+    public int clockSizeSp = 48;
+    public int clockWeight = 1; // 0=Thin, 1=Light, 2=Regular, 3=Medium, 4=Bold
     public boolean openInNuvioOnOk = true;
     public String okAction = OK_ACTION_NUVIO;
     public boolean fillScreen = true;
@@ -94,6 +105,8 @@ public class AppConfig {
         cfg.genre = sp.getString("genre", "All");
         cfg.muted = sp.getBoolean("muted", true);
         cfg.use24Hour = sp.getBoolean("use24Hour", false);
+        cfg.clockSizeSp = sp.getInt("clockSizeSp", 48);
+        cfg.clockWeight = sp.getInt("clockWeight", 1);
         cfg.openInNuvioOnOk = sp.getBoolean("openInNuvioOnOk", true);
         cfg.okAction = sp.getString("okAction", cfg.openInNuvioOnOk ? OK_ACTION_NUVIO : OK_ACTION_EXIT);
         cfg.fillScreen = sp.getBoolean("fillScreen", true);
@@ -120,6 +133,8 @@ public class AppConfig {
                     if (obj.has("genre")) cfg.genre = obj.optString("genre", cfg.genre);
                     if (obj.has("muted")) cfg.muted = obj.optBoolean("muted", cfg.muted);
                     if (obj.has("use_24h")) cfg.use24Hour = obj.optBoolean("use_24h", cfg.use24Hour);
+                    if (obj.has("clock_size_sp")) cfg.clockSizeSp = obj.optInt("clock_size_sp", cfg.clockSizeSp);
+                    if (obj.has("clock_weight")) cfg.clockWeight = obj.optInt("clock_weight", cfg.clockWeight);
                     if (obj.has("open_in_nuvio_on_ok")) {
                         cfg.openInNuvioOnOk = obj.optBoolean("open_in_nuvio_on_ok", cfg.openInNuvioOnOk);
                         cfg.okAction = cfg.openInNuvioOnOk ? OK_ACTION_NUVIO : OK_ACTION_EXIT;
@@ -166,6 +181,8 @@ public class AppConfig {
             .putString("genre", genre)
             .putBoolean("muted", muted)
             .putBoolean("use24Hour", use24Hour)
+            .putInt("clockSizeSp", clockSizeSp)
+            .putInt("clockWeight", clockWeight)
             .putBoolean("openInNuvioOnOk", OK_ACTION_NUVIO.equals(okAction))
             .putString("okAction", okAction)
             .putBoolean("fillScreen", fillScreen)
@@ -190,6 +207,23 @@ public class AppConfig {
             if (OK_ACTIONS[i].equals(okAction)) return OK_ACTION_LABELS[i];
         }
         return OK_ACTION_LABELS[0];
+    }
+
+    public int getClockSizeIndex() {
+        for (int i = 0; i < CLOCK_SIZES.length; i++) {
+            if (CLOCK_SIZES[i] == clockSizeSp) return i;
+        }
+        return 2;
+    }
+
+    public String getClockSizeLabel() {
+        int idx = getClockSizeIndex();
+        return CLOCK_SIZE_LABELS[idx] + " (" + CLOCK_SIZES[idx] + "sp)";
+    }
+
+    public String getClockWeightLabel() {
+        int w = Math.max(0, Math.min(CLOCK_WEIGHT_LABELS.length - 1, clockWeight));
+        return CLOCK_WEIGHT_LABELS[w];
     }
 
     public String getClipDurationLabel() {

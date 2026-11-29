@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -16,7 +17,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Fetches Rotten Tomatoes Tomatometer (Critics %) and Popcornmeter (Audience %) scores
+ * Fetches Rotten Tomatoes (Critics % + Audience %) and Metacritic (0..100) scores
  * with zero API keys via IPv4-first HTTPS, cached persistently for 14 days per movie.
  */
 public class RatingsClient {
@@ -39,20 +40,22 @@ public class RatingsClient {
     public static final class ExtraRatings {
         public final int rtCritics;   // 0..100, or -1 if unavailable
         public final int rtAudience;  // 0..100, or -1 if unavailable
+        public final int metacritic;  // 0..100, or -1 if unavailable
 
-        public ExtraRatings(int rtCritics, int rtAudience) {
+        public ExtraRatings(int rtCritics, int rtAudience, int metacritic) {
             this.rtCritics = rtCritics;
             this.rtAudience = rtAudience;
+            this.metacritic = metacritic;
         }
 
         public boolean hasAny() {
-            return rtCritics >= 0 || rtAudience >= 0;
+            return rtCritics >= 0 || rtAudience >= 0 || metacritic >= 0;
         }
     }
 
     public static ExtraRatings fetch(Context ctx, TrailerItem item) {
         if (item == null || item.title == null || item.title.isEmpty()) {
-            return new ExtraRatings(-1, -1);
+            return new ExtraRatings(-1, -1, -1);
         }
 
         String cacheKey = (item.id != null && !item.id.isEmpty())
@@ -64,97 +67,161 @@ public class RatingsClient {
                 : null;
 
         long now = System.currentTimeMillis();
-        if (sp != null) {
+        if (sp != null && sp.contains("m_" + cacheKey)) {
             long savedAt = sp.getLong("t_" + cacheKey, 0L);
             long age = now - savedAt;
             if (savedAt > 0 && age >= 0 && age < CACHE_TTL_MS) {
                 int c = sp.getInt("c_" + cacheKey, -1);
                 int a = sp.getInt("a_" + cacheKey, -1);
-                return new ExtraRatings(c, a);
+                int m = sp.getInt("m_" + cacheKey, -1);
+                return new ExtraRatings(c, a, m);
             }
         }
 
         int critics = -1;
         int audience = -1;
+        int metacritic = -1;
         String matchedSlug = null;
 
-        try {
-            String searchUrl = "https://www.rottentomatoes.com/search?search=" + Uri.encode(item.title);
-            String html = httpGet(searchUrl, 3500, 5000);
-            if (html != null && !html.isEmpty()) {
-                int targetYear = parseIntSafe(item.year);
-                String normTarget = normalizeTitle(item.title);
+        // 1. Rotten Tomatoes (reuse cached RT if present while only Metacritic was missing)
+        if (sp != null && sp.contains("c_" + cacheKey) && (now - sp.getLong("t_" + cacheKey, 0L)) < CACHE_TTL_MS) {
+            critics = sp.getInt("c_" + cacheKey, -1);
+            audience = sp.getInt("a_" + cacheKey, -1);
+        } else {
+            try {
+                String searchUrl = "https://www.rottentomatoes.com/search?search=" + Uri.encode(item.title);
+                String html = httpGet(searchUrl, 3500, 5000);
+                if (html != null && !html.isEmpty()) {
+                    int targetYear = parseIntSafe(item.year);
+                    String normTarget = normalizeTitle(item.title);
 
-                Matcher rowM = ROW_PATTERN.matcher(html);
-                int bestRank = -1;
-                while (rowM.find()) {
-                    String attrs = rowM.group(1);
-                    String inner = rowM.group(2);
-                    Matcher slugM = MOVIE_SLUG_PATTERN.matcher(inner);
-                    if (!slugM.find()) continue; // only movies (/m/...), skip TV/podcasts
+                    Matcher rowM = ROW_PATTERN.matcher(html);
+                    int bestRank = -1;
+                    while (rowM.find()) {
+                        String attrs = rowM.group(1);
+                        String inner = rowM.group(2);
+                        Matcher slugM = MOVIE_SLUG_PATTERN.matcher(inner);
+                        if (!slugM.find()) continue;
 
-                    String slug = slugM.group(1);
-                    Matcher yrM = YEAR_PATTERN.matcher(attrs);
-                    int rowYear = yrM.find() ? parseIntSafe(yrM.group(1)) : -1;
+                        String slug = slugM.group(1);
+                        Matcher yrM = YEAR_PATTERN.matcher(attrs);
+                        int rowYear = yrM.find() ? parseIntSafe(yrM.group(1)) : -1;
 
-                    Matcher titleM = TITLE_PATTERN.matcher(inner);
-                    String rowTitle = titleM.find() ? titleM.group(1).trim() : "";
-                    String normRow = normalizeTitle(rowTitle);
+                        Matcher titleM = TITLE_PATTERN.matcher(inner);
+                        String rowTitle = titleM.find() ? titleM.group(1).trim() : "";
+                        String normRow = normalizeTitle(rowTitle);
 
-                    boolean exactTitle = normTarget.equals(normRow);
-                    boolean closeTitle = exactTitle || normRow.contains(normTarget) || normTarget.contains(normRow);
-                    boolean exactYear = (targetYear > 0 && rowYear == targetYear);
-                    boolean nearYear = (targetYear > 0 && rowYear > 0 && Math.abs(rowYear - targetYear) <= 1);
+                        boolean exactTitle = normTarget.equals(normRow);
+                        boolean closeTitle = exactTitle || normRow.contains(normTarget) || normTarget.contains(normRow);
+                        boolean exactYear = (targetYear > 0 && rowYear == targetYear);
+                        boolean nearYear = (targetYear > 0 && rowYear > 0 && Math.abs(rowYear - targetYear) <= 1);
 
-                    if (!exactYear && !nearYear && !exactTitle) continue;
-                    if (targetYear > 0 && rowYear > 0 && Math.abs(rowYear - targetYear) > 2) continue;
+                        if (!exactYear && !nearYear && !exactTitle) continue;
+                        if (targetYear > 0 && rowYear > 0 && Math.abs(rowYear - targetYear) > 2) continue;
 
-                    int rank = (exactTitle ? 4 : (closeTitle ? 2 : 0))
-                            + (exactYear ? 4 : (nearYear ? 2 : 0));
+                        int rank = (exactTitle ? 4 : (closeTitle ? 2 : 0))
+                                + (exactYear ? 4 : (nearYear ? 2 : 0));
 
-                    Matcher scM = SCORE_PATTERN.matcher(attrs);
-                    int rowScore = scM.find() ? parseIntSafe(scM.group(1)) : -1;
-                    if (rowScore >= 0) rank += 1;
+                        Matcher scM = SCORE_PATTERN.matcher(attrs);
+                        int rowScore = scM.find() ? parseIntSafe(scM.group(1)) : -1;
+                        if (rowScore >= 0) rank += 1;
 
-                    if (rank > bestRank) {
-                        bestRank = rank;
-                        critics = rowScore;
-                        matchedSlug = slug;
-                        if (exactTitle && exactYear) break;
-                    }
-                }
-            }
-
-            // Fetch RT movie scorecard JSON for Audience (Popcornmeter) + missing Tomatometer
-            if (matchedSlug != null && !matchedSlug.isEmpty()) {
-                String pageHtml = httpGet("https://www.rottentomatoes.com/m/" + matchedSlug, 3500, 5000);
-                if (pageHtml != null) {
-                    Matcher cardM = SCORECARD_PATTERN.matcher(pageHtml);
-                    if (cardM.find()) {
-                        JSONObject card = new JSONObject(cardM.group(1).trim());
-                        JSONObject cs = card.optJSONObject("criticsScore");
-                        if (cs != null && critics < 0) {
-                            critics = parsePercent(cs.optString("scorePercent", ""));
-                        }
-                        JSONObject as = card.optJSONObject("audienceScore");
-                        if (as != null) {
-                            audience = parsePercent(as.optString("scorePercent", ""));
+                        if (rank > bestRank) {
+                            bestRank = rank;
+                            critics = rowScore;
+                            matchedSlug = slug;
+                            if (exactTitle && exactYear) break;
                         }
                     }
                 }
+
+                if (matchedSlug != null && !matchedSlug.isEmpty()) {
+                    String pageHtml = httpGet("https://www.rottentomatoes.com/m/" + matchedSlug, 3500, 5000);
+                    if (pageHtml != null) {
+                        Matcher cardM = SCORECARD_PATTERN.matcher(pageHtml);
+                        if (cardM.find()) {
+                            JSONObject card = new JSONObject(cardM.group(1).trim());
+                            JSONObject cs = card.optJSONObject("criticsScore");
+                            if (cs != null && critics < 0) {
+                                critics = parsePercent(cs.optString("scorePercent", ""));
+                            }
+                            JSONObject as = card.optJSONObject("audienceScore");
+                            if (as != null) {
+                                audience = parsePercent(as.optString("scorePercent", ""));
+                            }
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "RT lookup failed for " + item.title + ": " + e.getMessage());
             }
-        } catch (Exception e) {
-            Log.w(TAG, "RT lookup failed for " + item.title + ": " + e.getMessage());
         }
 
-        if (sp != null && (critics >= 0 || audience >= 0 || matchedSlug != null)) {
+        // 2. Metacritic (public JSON search endpoint)
+        metacritic = fetchMetacriticScore(item);
+
+        if (sp != null) {
             sp.edit()
                 .putInt("c_" + cacheKey, critics)
                 .putInt("a_" + cacheKey, audience)
+                .putInt("m_" + cacheKey, metacritic)
                 .putLong("t_" + cacheKey, now)
                 .apply();
         }
-        return new ExtraRatings(critics, audience);
+        return new ExtraRatings(critics, audience, metacritic);
+    }
+
+    private static int fetchMetacriticScore(TrailerItem item) {
+        try {
+            String url = "https://backend.metacritic.com/finder/metacritic/search/"
+                    + Uri.encode(item.title) + "/web?mcoTypeId=2&limit=5";
+            String body = httpGet(url, 3000, 4500);
+            if (body == null || body.isEmpty()) return -1;
+
+            JSONObject root = new JSONObject(body);
+            JSONObject data = root.optJSONObject("data");
+            if (data == null) return -1;
+            JSONArray items = data.optJSONArray("items");
+            if (items == null) return -1;
+
+            int targetYear = parseIntSafe(item.year);
+            String normTarget = normalizeTitle(item.title);
+            int bestScore = -1;
+            int bestRank = -1;
+
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                JSONObject summary = it.optJSONObject("criticScoreSummary");
+                if (summary == null || summary.isNull("score")) continue;
+                int score = summary.optInt("score", -1);
+                if (score <= 0 || score > 100) continue;
+
+                String rel = it.optString("releaseDate", "");
+                int rowYear = rel.length() >= 4 ? parseIntSafe(rel.substring(0, 4)) : -1;
+                String normRow = normalizeTitle(it.optString("title", ""));
+
+                boolean exactTitle = normTarget.equals(normRow);
+                boolean closeTitle = exactTitle || normRow.contains(normTarget) || normTarget.contains(normRow);
+                boolean exactYear = (targetYear > 0 && rowYear == targetYear);
+                boolean nearYear = (targetYear > 0 && rowYear > 0 && Math.abs(rowYear - targetYear) <= 1);
+
+                if (!exactYear && !nearYear && !exactTitle) continue;
+                if (targetYear > 0 && rowYear > 0 && Math.abs(rowYear - targetYear) > 2) continue;
+
+                int rank = (exactTitle ? 4 : (closeTitle ? 2 : 0))
+                        + (exactYear ? 4 : (nearYear ? 2 : 0));
+                if (rank > bestRank) {
+                    bestRank = rank;
+                    bestScore = score;
+                    if (exactTitle && exactYear) break;
+                }
+            }
+            return bestScore;
+        } catch (Exception e) {
+            Log.w(TAG, "Metacritic lookup failed for " + item.title + ": " + e.getMessage());
+            return -1;
+        }
     }
 
     private static String httpGet(String urlStr, int connectMs, int readMs) throws Exception {
@@ -167,7 +234,6 @@ public class RatingsClient {
                 byte[] buf = new byte[8192];
                 int n;
                 int total = 0;
-                // Cap read at 320 KB to keep RAM tiny on Mi Box 4
                 while ((n = is.read(buf)) > 0 && total < 327680) {
                     bos.write(buf, 0, n);
                     total += n;

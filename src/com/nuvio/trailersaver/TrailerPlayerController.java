@@ -7,12 +7,14 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
+import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.TextureView;
@@ -89,9 +91,11 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private ImageView logoImage;
     private TextureView videoView;
     private TextView titleText;
+    private View imdbPill;
     private TextView ratingBadge;
     private TextView rtCriticsBadge;
     private TextView rtAudienceBadge;
+    private TextView metacriticBadge;
     private TextView subtitleText;
     private TextView hintText;
     private WeatherIconView weatherIcon;
@@ -155,9 +159,11 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         logoImage = root.findViewById(R.id.logoImage);
         videoView = root.findViewById(R.id.videoView);
         titleText = root.findViewById(R.id.titleText);
+        imdbPill = root.findViewById(R.id.imdbPill);
         ratingBadge = root.findViewById(R.id.ratingBadge);
         rtCriticsBadge = root.findViewById(R.id.rtCriticsBadge);
         rtAudienceBadge = root.findViewById(R.id.rtAudienceBadge);
+        metacriticBadge = root.findViewById(R.id.metacriticBadge);
         subtitleText = root.findViewById(R.id.subtitleText);
         hintText = root.findViewById(R.id.hintText);
         weatherIcon = root.findViewById(R.id.weatherIcon);
@@ -167,6 +173,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         String clockFmt = config.use24Hour ? "HH:mm" : "h:mm a";
         clockText.setFormat12Hour(clockFmt);
         clockText.setFormat24Hour(clockFmt);
+        applyClockStyle();
 
         if (AppConfig.OK_ACTION_STREMIO.equals(config.okAction)) {
             hintText.setText("OK to open in Stremio  •  ▶ Next");
@@ -180,9 +187,10 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
         titleText.setText("");
         subtitleText.setText("");
-        ratingBadge.setVisibility(View.GONE);
+        if (imdbPill != null) imdbPill.setVisibility(View.GONE);
         rtCriticsBadge.setVisibility(View.GONE);
         rtAudienceBadge.setVisibility(View.GONE);
+        if (metacriticBadge != null) metacriticBadge.setVisibility(View.GONE);
         logoImage.setVisibility(View.GONE);
         if (weatherIcon != null) weatherIcon.setVisibility(View.GONE);
 
@@ -197,6 +205,29 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         }
 
         loadCatalogAsync();
+    }
+
+    private void applyClockStyle() {
+        if (clockText == null) return;
+        clockText.setTextSize(TypedValue.COMPLEX_UNIT_SP, config.clockSizeSp);
+        switch (config.clockWeight) {
+            case 0: // Thin
+                clockText.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL));
+                break;
+            case 2: // Regular
+                clockText.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+                break;
+            case 3: // Medium
+                clockText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                break;
+            case 4: // Bold
+                clockText.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+                break;
+            case 1: // Light (default)
+            default:
+                clockText.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+                break;
+        }
     }
 
     private void refreshWeatherAsync() {
@@ -384,10 +415,10 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         }
 
         if (item.imdbRating != null && !item.imdbRating.isEmpty() && !"N/A".equalsIgnoreCase(item.imdbRating)) {
-            ratingBadge.setText("★ " + item.imdbRating);
-            ratingBadge.setVisibility(View.VISIBLE);
+            ratingBadge.setText(item.imdbRating);
+            if (imdbPill != null) imdbPill.setVisibility(View.VISIBLE);
         } else {
-            ratingBadge.setVisibility(View.GONE);
+            if (imdbPill != null) imdbPill.setVisibility(View.GONE);
         }
 
         applyExtraRatingsUi(extra);
@@ -398,10 +429,10 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         if (rtCriticsBadge != null) {
             if (extra != null && extra.rtCritics >= 0) {
                 boolean fresh = extra.rtCritics >= 60;
-                rtCriticsBadge.setBackgroundResource(fresh ? R.drawable.rt_fresh_badge_bg : R.drawable.rt_rotten_badge_bg);
+                rtCriticsBadge.setBackgroundResource(R.drawable.satin_pill_bg);
                 rtCriticsBadge.setCompoundDrawablesRelativeWithIntrinsicBounds(
                         fresh ? R.drawable.ic_rt_tomato : R.drawable.ic_rt_splat, 0, 0, 0);
-                rtCriticsBadge.setTextColor(fresh ? 0xFFFCA5A5 : 0xFFBEF264);
+                rtCriticsBadge.setTextColor(0xFFF8FAFC);
                 rtCriticsBadge.setText(extra.rtCritics + "%");
                 rtCriticsBadge.setVisibility(View.VISIBLE);
             } else {
@@ -411,14 +442,29 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
         if (rtAudienceBadge != null) {
             if (extra != null && extra.rtAudience >= 0) {
-                rtAudienceBadge.setBackgroundResource(R.drawable.rt_popcorn_badge_bg);
+                rtAudienceBadge.setBackgroundResource(R.drawable.satin_pill_bg);
                 rtAudienceBadge.setCompoundDrawablesRelativeWithIntrinsicBounds(
                         R.drawable.ic_rt_popcorn, 0, 0, 0);
-                rtAudienceBadge.setTextColor(0xFFFDBA74);
+                rtAudienceBadge.setTextColor(0xFFF8FAFC);
                 rtAudienceBadge.setText(extra.rtAudience + "%");
                 rtAudienceBadge.setVisibility(View.VISIBLE);
             } else {
                 rtAudienceBadge.setVisibility(View.GONE);
+            }
+        }
+
+        if (metacriticBadge != null) {
+            if (extra != null && extra.metacritic >= 0) {
+                int iconRes = extra.metacritic >= 61
+                        ? R.drawable.ic_metacritic_green
+                        : (extra.metacritic >= 40 ? R.drawable.ic_metacritic_yellow : R.drawable.ic_metacritic_red);
+                metacriticBadge.setBackgroundResource(R.drawable.satin_pill_bg);
+                metacriticBadge.setCompoundDrawablesRelativeWithIntrinsicBounds(iconRes, 0, 0, 0);
+                metacriticBadge.setTextColor(0xFFF8FAFC);
+                metacriticBadge.setText(String.valueOf(extra.metacritic));
+                metacriticBadge.setVisibility(View.VISIBLE);
+            } else {
+                metacriticBadge.setVisibility(View.GONE);
             }
         }
     }
@@ -583,7 +629,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             mainHandler.post(() -> {
                 if (destroyed || token != loadToken.get() || currentItem != item) return;
                 applyExtraRatingsUi(extra);
-                Log.i(TAG, "RT ratings loaded for " + item.title + ": critics=" + extra.rtCritics + "% audience=" + extra.rtAudience + "%");
+                Log.i(TAG, "Ratings loaded for " + item.title
+                        + ": RT=" + extra.rtCritics + "%/" + extra.rtAudience + "% MC=" + extra.metacritic);
             });
         });
     }
@@ -640,7 +687,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 }
                 String rtTag = "";
                 if (ready.extraRatings != null && ready.extraRatings.hasAny()) {
-                    rtTag = " (+RT " + ready.extraRatings.rtCritics + "%/" + ready.extraRatings.rtAudience + "%)";
+                    rtTag = " (+RT " + ready.extraRatings.rtCritics + "%/" + ready.extraRatings.rtAudience
+                            + "% MC " + ready.extraRatings.metacritic + ")";
                 }
                 Log.i(TAG, "Pre-loaded & buffered next trailer in RAM: " + ready.item.title
                         + (ready.logoBitmap != null ? " (+logo)" : "") + rtTag);

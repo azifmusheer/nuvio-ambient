@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -481,6 +482,34 @@ public class SettingsActivity extends Activity {
                             config.save(this);
                             renderActiveTab(true);
                         });
+
+                addSliderRow(
+                        R.drawable.ic_opt_clock,
+                        "Clock Size",
+                        "Use ◀ ▶ or OK to adjust clock text size",
+                        config.getClockSizeIndex(),
+                        AppConfig.CLOCK_SIZES.length - 1,
+                        config.getClockSizeLabel(),
+                        leftBackId,
+                        newIdx -> {
+                            config.clockSizeSp = AppConfig.CLOCK_SIZES[newIdx];
+                            config.save(this);
+                            renderActiveTab(true);
+                        });
+
+                addSliderRow(
+                        R.drawable.ic_opt_clock,
+                        "Clock Thickness",
+                        "Use ◀ ▶ or OK to make clock thinner or bolder",
+                        Math.max(0, Math.min(AppConfig.CLOCK_WEIGHT_LABELS.length - 1, config.clockWeight)),
+                        AppConfig.CLOCK_WEIGHT_LABELS.length - 1,
+                        config.getClockWeightLabel(),
+                        leftBackId,
+                        newIdx -> {
+                            config.clockWeight = newIdx;
+                            config.save(this);
+                            renderActiveTab(true);
+                        });
                 break;
 
             case TAB_AUDIO:
@@ -615,6 +644,97 @@ public class SettingsActivity extends Activity {
         track.addView(thumb, thumbLp);
 
         card.addView(track, new LinearLayout.LayoutParams(dp(44), dp(24)));
+    }
+
+    private interface IntConsumer {
+        void accept(int value);
+    }
+
+    private void addSliderRow(
+            int iconRes,
+            String title,
+            String subtitle,
+            final int currentStep,
+            final int maxStep,
+            String valueLabel,
+            int leftBackId,
+            final IntConsumer onChange) {
+        LinearLayout card = createBaseCard(iconRes, title, subtitle, leftBackId, () -> {
+            int next = (currentStep + 1) % (maxStep + 1);
+            onChange.accept(next);
+        });
+
+        card.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (currentStep < maxStep) {
+                    onChange.accept(currentStep + 1);
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                if (currentStep > 0) {
+                    onChange.accept(currentStep - 1);
+                    return true;
+                }
+                // At minimum step, allow Left D-pad to return smoothly to the sidebar
+                return false;
+            }
+            return false;
+        });
+
+        LinearLayout sliderCol = new LinearLayout(this);
+        sliderCol.setOrientation(LinearLayout.VERTICAL);
+        sliderCol.setGravity(Gravity.END);
+
+        TextView lbl = new TextView(this);
+        lbl.setText(valueLabel);
+        lbl.setTextColor(Color.parseColor("#E2E8F0"));
+        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        lbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lblLp.bottomMargin = dp(7);
+        sliderCol.addView(lbl, lblLp);
+
+        final int trackWidth = dp(136);
+        final int thumbSize = dp(14);
+        final int barHeight = dp(5);
+
+        FrameLayout sliderBox = new FrameLayout(this);
+
+        // Background track
+        View bgBar = new View(this);
+        GradientDrawable bgDraw = new GradientDrawable();
+        bgDraw.setCornerRadius(dp(99));
+        bgDraw.setColor(Color.parseColor("#2BFFFFFF"));
+        bgBar.setBackground(bgDraw);
+        FrameLayout.LayoutParams bgLp = new FrameLayout.LayoutParams(trackWidth, barHeight, Gravity.CENTER_VERTICAL);
+        sliderBox.addView(bgBar, bgLp);
+
+        // Filled active track
+        float frac = maxStep > 0 ? ((float) currentStep / (float) maxStep) : 0f;
+        int fillW = Math.max(dp(6), Math.round(frac * (trackWidth - thumbSize)) + (thumbSize / 2));
+        View fillBar = new View(this);
+        GradientDrawable fillDraw = new GradientDrawable();
+        fillDraw.setCornerRadius(dp(99));
+        fillDraw.setColor(Color.parseColor("#3B82F6"));
+        fillBar.setBackground(fillDraw);
+        FrameLayout.LayoutParams fillLp = new FrameLayout.LayoutParams(fillW, barHeight, Gravity.CENTER_VERTICAL | Gravity.START);
+        sliderBox.addView(fillBar, fillLp);
+
+        // Crisp white circular thumb
+        View thumb = new View(this);
+        GradientDrawable thumbDraw = new GradientDrawable();
+        thumbDraw.setShape(GradientDrawable.OVAL);
+        thumbDraw.setColor(Color.WHITE);
+        thumb.setBackground(thumbDraw);
+        FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(thumbSize, thumbSize, Gravity.CENTER_VERTICAL | Gravity.START);
+        thumbLp.setMarginStart(Math.round(frac * (trackWidth - thumbSize)));
+        sliderBox.addView(thumb, thumbLp);
+
+        sliderCol.addView(sliderBox, new LinearLayout.LayoutParams(trackWidth, dp(18)));
+        card.addView(sliderCol);
     }
 
     private void updateSidebarStatus() {

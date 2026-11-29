@@ -12,9 +12,9 @@
 
 ## Live TV Screenshots
 
-| Full-Screen Trailer + Official Logo + IMDb / RT / Audience + Animated Weather | Multi-Rating Pill Row & Live Local Weather |
+| Full-Screen Trailer + Satin Rating Pills (IMDb / RT / Audience / Metacritic) + Animated Weather | Multi-Rating Pill Row & Live Local Weather |
 |---|---|
-| ![The Batman live preview](assets/preview-the-batman.png) | ![Sense and Sensibility live preview](assets/preview-sense-and-sensibility.png) |
+| ![Alien: Romulus live preview](assets/preview-alien-romulus.png) | ![The Batman live preview](assets/preview-the-batman.png) |
 
 ### Minimal 2-Pane TV Settings
 ![Nuvio Ambient 2-Pane TV Settings](assets/preview-settings.png)
@@ -28,8 +28,8 @@
   - Dedicated feeds in Settings for **Tamil & Malayalam**, **Indonesian & Asian Horror**, **Top Rated Movies**, **Trending Series**, and **Movies + Series**.
   - Filters out unrated/unreleased stubs so every title has a real IMDb rating.
 - **Official Movie Logo Artwork** — Displays each movie's official transparent title logo (with clean styled text fallback).
-- **Multi-Source Rating Badges** — Gold **IMDb** badge (`★ 7.8`) alongside **Rotten Tomatoes Critics** (fresh tomato / green splat) and **Popcornmeter Audience** scores, cached persistently for 14 days.
-- **Live Local Weather + Animated Mini Icons** — Free IP geolocation + Open-Meteo current conditions with a custom 30fps native Canvas weather icon (rotating sun, moon & twinkling stars at night, drifting clouds, rain, lightning storm, fog, snow) in °C or °F.
+- **Multi-Source Satin Rating Pills** — Clean satin smoked-glass pills displaying **IMDb** (`IMDb 7.8`), **Rotten Tomatoes Critics** (fresh tomato / green splat), **Popcornmeter Audience**, and color-coded **Metacritic** scores, cached persistently for 14 days.
+- **Customizable Clock & Live Animated Weather** — Adjust **Clock Size** (`36sp`–`64sp`) and **Clock Thickness** (`Thin` → `Bold`) with built-in sliders in Display Settings, paired with free IP geolocation + Open-Meteo current conditions and a custom 30fps native Canvas weather icon (rotating sun, moon & twinkling stars at night, drifting clouds, rain, lightning storm, fog, snow) in °C or °F.
 - **Instant Playback & RAM Pre-Buffering** — Starts in ~1.3s using an IPv4-first HTTPS client and pre-buffers the next trailer, logo, and ratings in RAM while the current clip plays for seamless transitions.
 - **Auto-Crop Black Bars** — Automatically detects baked-in 2.39:1 letterbox bars on widescreen trailers and zooms cleanly to fill your TV edge-to-edge.
 - **Smart No-Repeat Memory** — Remembers watched trailers across sessions and TV restarts so the entire 790+ pool cycles through before repeating.
