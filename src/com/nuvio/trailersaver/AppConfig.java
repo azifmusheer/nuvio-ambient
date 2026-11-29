@@ -51,6 +51,8 @@ public class AppConfig {
         "45 seconds", "60 seconds", "90 seconds", "Full Trailer"
     };
 
+    public static final int[] IDLE_MINUTES = { 2, 3, 5, 10 };
+
     public static final String OK_ACTION_NUVIO = "nuvio";
     public static final String OK_ACTION_STREMIO = "stremio";
     public static final String OK_ACTION_YOUTUBE = "youtube";
@@ -81,6 +83,7 @@ public class AppConfig {
     public boolean showWeather = true;
     public boolean useFahrenheit = false;
     public int clipDurationSec = 60;
+    public int idleMinutes = 3;
     public int minYear = 0;
     public List<TrailerItem> customMovies = new ArrayList<>();
 
@@ -98,6 +101,7 @@ public class AppConfig {
         cfg.showWeather = sp.getBoolean("showWeather", true);
         cfg.useFahrenheit = sp.getBoolean("useFahrenheit", false);
         cfg.clipDurationSec = sp.getInt("clipDurationSec", 60);
+        cfg.idleMinutes = sp.getInt("idleMinutes", 3);
         cfg.minYear = sp.getInt("minYear", 0);
 
         try {
@@ -169,6 +173,7 @@ public class AppConfig {
             .putBoolean("showWeather", showWeather)
             .putBoolean("useFahrenheit", useFahrenheit)
             .putInt("clipDurationSec", clipDurationSec)
+            .putInt("idleMinutes", idleMinutes)
             .putInt("minYear", minYear)
             .apply();
     }

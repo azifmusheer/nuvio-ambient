@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="idle_service_desc">Optional No-ADB Auto-Ambient mode for Google TV, Onn, and Fire TV devices. Only tracks idle time since your last remote press to launch Nuvio Ambient when no video or audio is playing. Never reads screen content.</string>
+</resources>

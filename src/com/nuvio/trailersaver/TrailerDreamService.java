@@ -5,11 +5,13 @@ import android.service.dreams.DreamService;
 import android.view.KeyEvent;
 
 public class TrailerDreamService extends DreamService implements TrailerPlayerController.Host {
+    public static volatile boolean isActive = false;
     private TrailerPlayerController controller;
 
     @Override
     public void onAttachedToWindow() {
         super.onAttachedToWindow();
+        isActive = true;
         setInteractive(true);
         setFullscreen(true);
         setScreenBright(true);
@@ -28,6 +30,8 @@ public class TrailerDreamService extends DreamService implements TrailerPlayerCo
 
     @Override
     public void onDetachedFromWindow() {
+        isActive = false;
+        AmbientIdleService.notifyUserActivity();
         if (controller != null) {
             controller.destroy();
             controller = null;

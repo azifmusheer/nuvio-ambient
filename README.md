@@ -42,16 +42,29 @@ Download the latest `nuvio-ambient.apk` from the [**Releases**](https://github.c
 adb install -r nuvio-ambient.apk
 ```
 
-### 2. Set Nuvio Ambient as Your Default TV Screensaver
+### 2. Set Nuvio Ambient as Your Default Screensaver (Works on Any Device)
 
-**Option A — In-App (Easiest on standard Android TV):**
+| Device | Best Setup Method | PC / ADB Needed? |
+|---|---|---|
+| **Nvidia Shield TV**, **Android TV** (Sony, Philips, TCL, Hisense, Mi Box) | Tap **Set as Default TV Screensaver** inside Nuvio Ambient → choose **Nuvio Ambient** | **No** (TV remote only) |
+| **Onn 4K / Pro**, **Chromecast with Google TV**, **Google TV Streamer**, **Fire TV** | Tap **No-ADB Auto-Ambient (Google TV / Onn)** inside Nuvio Ambient → flip **Nuvio Ambient** ON in Accessibility | **No** (TV remote only!) |
+| **Any Google TV / Android TV (Power User Native Mode)** | Run the 2 ADB lines below once (from PC or phone via **atvTools** / **ADB TV**) | Optional |
+
+#### Option A — Native Screen Saver (Nvidia Shield, Android TV, Mi Box)
 1. Open **Nuvio Ambient** from your TV app drawer.
-2. Select **Set as Default TV Screensaver** → choose **Nuvio Ambient**.
-3. Customize your preferred **Feed**, **Genre**, **Clip Length**, **Audio**, **Clock**, **OK Button Action**, and **Weather** right inside Settings.
+2. Select **Set as Default TV Screensaver** → pick **Nuvio Ambient** (Settings will show **`✓ Active Default`**).
 
-**Option B — Via ADB (For Google TV / Mi Box / boxes that hide third-party screensavers):**
+#### Option B — Zero-PC / Zero-ADB Auto-Ambient (Google TV, Onn 4K, Chromecast, Fire TV)
+Google TV hides third-party screensavers from its built-in Ambient Mode menu. **Nuvio Ambient** solves this natively with zero computer needed:
+1. Open **Nuvio Ambient** → select **No-ADB Auto-Ambient (Google TV / Onn)**.
+2. In the Accessibility menu that opens, toggle **Nuvio Ambient (No-ADB Auto-Start)** **ON**.
+3. Pick your preferred **Auto-Ambient Idle Timer** (`2`, `3`, `5`, or `10 minutes`).
+   - Automatically starts after reboots and checks `AudioManager.isMusicActive()` so it **never** interrupts movies, Netflix, YouTube, Nuvio, Stremio, or Spotify.
+   - Privacy-safe (`canRetrieveWindowContent="false"` — never reads screen content).
+
+#### Option C — Native System DreamService via ADB (Optional for Google TV / Mi Box)
 ```bash
-# Enable Nuvio Ambient as the persistent system screensaver
+# Enable Nuvio Ambient as the persistent native system screensaver
 adb shell settings put secure screensaver_enabled 1
 adb shell settings put secure screensaver_components com.nuvio.trailersaver/com.nuvio.trailersaver.TrailerDreamService
 

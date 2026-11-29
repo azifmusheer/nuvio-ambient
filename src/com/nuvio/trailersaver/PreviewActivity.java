@@ -7,11 +7,13 @@ import android.view.KeyEvent;
 import android.view.View;
 
 public class PreviewActivity extends Activity implements TrailerPlayerController.Host {
+    public static volatile boolean isActive = false;
     private TrailerPlayerController controller;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        isActive = true;
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -31,6 +33,8 @@ public class PreviewActivity extends Activity implements TrailerPlayerController
 
     @Override
     protected void onDestroy() {
+        isActive = false;
+        AmbientIdleService.notifyUserActivity();
         if (controller != null) {
             controller.destroy();
             controller = null;
