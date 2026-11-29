@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="13dp"
+    android:height="13dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Fluffy popcorn puffs -->
+    <path
+        android:fillColor="#FDE68A"
+        android:pathData="M7.5,9.5A2.5,2.5 0 1,1 10,6.5A2.8,2.8 0 1,1 15,6.5A2.5,2.5 0 1,1 17.5,9.5Z" />
+    <!-- Popcorn bucket -->
+    <path
+        android:fillColor="#FB923C"
+        android:pathData="M6,10H18L16.4,21H7.6L6,10Z" />
+    <!-- Bucket stripes -->
+    <path
+        android:fillColor="#FFF7ED"
+        android:pathData="M9.4,10H11.2L11.5,21H10.1L9.4,10ZM13.2,10H14.9L14.2,21H12.9L13.2,10Z" />
+</vector>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="13dp"
+    android:height="13dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Green splat for Rotten (<60%) -->
+    <path
+        android:fillColor="#84CC16"
+        android:pathData="M12,2L14,7.5L19.5,5.5L16.8,10.8L22,13.2L16.5,15.5L18.2,21L12.8,18L8.5,22L8.2,16.2L2.5,15.5L7.2,11.5L4.5,6.2L10,8.2Z" />
+</vector>
