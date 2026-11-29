@@ -1,5 +1,6 @@
 package com.nuvio.trailersaver;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -119,6 +120,9 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private int currentVideoHeight = 0;
     private float letterboxZoom = 1.0f;
     private boolean letterboxLocked = false;
+    private boolean videoRevealed = false;
+    private boolean probeStarted = false;
+    private ValueAnimator zoomAnimator;
 
     private final Runnable advanceRunnable = new Runnable() {
         @Override
@@ -431,9 +435,16 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         currentVideoHeight = 0;
         letterboxZoom = 1.0f;
         letterboxLocked = false;
+        videoRevealed = false;
+        probeStarted = false;
+        if (zoomAnimator != null) {
+            zoomAnimator.cancel();
+            zoomAnimator = null;
+        }
 
         Log.i(TAG, "Instant switch to pre-buffered trailer: " + ready.item.title);
-        videoView.animate().alpha(0f).setDuration(220).start();
+        videoView.animate().cancel();
+        videoView.setAlpha(0f);
         releasePlayers();
 
         applyMetadataUi(ready.item, ready.logoBitmap, ready.extraRatings);
@@ -452,8 +463,15 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         currentVideoHeight = 0;
         letterboxZoom = 1.0f;
         letterboxLocked = false;
+        videoRevealed = false;
+        probeStarted = false;
+        if (zoomAnimator != null) {
+            zoomAnimator.cancel();
+            zoomAnimator = null;
+        }
 
-        videoView.animate().alpha(0f).setDuration(250).start();
+        videoView.animate().cancel();
+        videoView.setAlpha(0f);
         releasePlayers();
 
         executor.execute(() -> {
@@ -714,13 +732,12 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
             mp.setOnInfoListener((player, what, extra) -> {
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && token == loadToken.get()) {
-                    Log.i(TAG, "Video rendering started!");
+                    Log.i(TAG, "Video rendering started (hidden for pre-crop)!");
                     consecutiveFailures = 0;
                     if (currentItem != null) {
                         WatchedHistory.markWatched(host.getHostContext(), currentItem);
                     }
-                    videoView.animate().alpha(1f).setDuration(420).start();
-                    scheduleLetterboxChecks(token);
+                    beginPreCropAndReveal(token);
                     schedulePrefetchNext();
                     return true;
                 }
@@ -741,14 +758,14 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                     }
                 }
                 player.start();
-                scheduleLetterboxChecks(token);
                 schedulePrefetchNext();
 
+                // Safety net if a decoder skips MEDIA_INFO_VIDEO_RENDERING_START
                 mainHandler.postDelayed(() -> {
-                    if (!destroyed && token == loadToken.get() && videoView.getAlpha() < 0.5f) {
-                        videoView.animate().alpha(1f).setDuration(420).start();
+                    if (!destroyed && token == loadToken.get() && !probeStarted) {
+                        beginPreCropAndReveal(token);
                     }
-                }, 350);
+                }, 420);
 
                 if (!config.muted && (audioDs != null || (stream.audioUrl != null && !stream.audioUrl.isEmpty()))) {
                     startAudioTrack(stream.audioUrl, audioDs, stream.userAgent, duration > 35000 ? 5000 : 0, token);
@@ -823,31 +840,75 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         }
     }
 
-    private void scheduleLetterboxChecks(int token) {
-        if (!config.fillScreen) return;
+    private static final int SCAN_TOO_DARK = 0;
+    private static final int SCAN_FULL_16_9 = 1;
+    private static final int SCAN_CROPPED = 2;
+
+    private void beginPreCropAndReveal(int token) {
+        if (destroyed || token != loadToken.get() || probeStarted) return;
+        probeStarted = true;
+
+        if (!config.fillScreen) {
+            revealVideo(token);
+            return;
+        }
+        // Natively widescreen streams (no baked-in bars) are already center-cropped by onVideoSizeChanged
         if (currentVideoWidth > 0 && currentVideoHeight > 0
                 && ((float) currentVideoWidth / currentVideoHeight) > 1.85f) {
             letterboxLocked = true;
+            revealVideo(token);
             return;
         }
-        int[] delays = { 1200, 3500 };
-        for (int delay : delays) {
+
+        // Probe decoded frames while TextureView is still alpha=0f so black bars are cropped BEFORE reveal!
+        mainHandler.postDelayed(() -> probeLetterboxThenReveal(token, 0), 50);
+    }
+
+    private void probeLetterboxThenReveal(int token, int attempt) {
+        if (destroyed || token != loadToken.get()) return;
+        if (videoRevealed) return;
+
+        int res = detectLetterboxAndZoom(token, false);
+        if (res == SCAN_CROPPED) {
+            Log.i(TAG, "Pre-cropped before reveal (attempt=" + attempt + ", zoom=" + letterboxZoom + ")");
+            revealVideo(token);
+            return;
+        }
+        if (res == SCAN_FULL_16_9) {
+            letterboxLocked = true;
+            revealVideo(token);
+            return;
+        }
+        // Frame was too dark (fade-in/black frame) — retry briefly while staying hidden
+        if (attempt < 5) {
+            mainHandler.postDelayed(() -> probeLetterboxThenReveal(token, attempt + 1), 110);
+        } else {
+            revealVideo(token);
+            // One gentle animated fallback check in case a long dark intro clears later
             mainHandler.postDelayed(() -> {
                 if (!destroyed && token == loadToken.get() && !letterboxLocked) {
-                    detectLetterboxAndZoom(token);
+                    detectLetterboxAndZoom(token, true);
                 }
-            }, delay);
+            }, 2000);
         }
     }
 
-    private void detectLetterboxAndZoom(int token) {
-        if (!config.fillScreen || !videoView.isAvailable()) return;
+    private void revealVideo(int token) {
+        if (destroyed || token != loadToken.get() || videoRevealed) return;
+        videoRevealed = true;
+        Log.i(TAG, "Revealing pre-cropped video (zoom=" + letterboxZoom + ")");
+        videoView.animate().cancel();
+        videoView.animate().alpha(1f).setDuration(320).start();
+    }
+
+    private int detectLetterboxAndZoom(int token, boolean animateZoom) {
+        if (!config.fillScreen || !videoView.isAvailable()) return SCAN_FULL_16_9;
         final int w = 160;
         final int h = 90;
         Bitmap bmp = null;
         try {
             bmp = videoView.getBitmap(w, h);
-            if (bmp == null) return;
+            if (bmp == null) return SCAN_TOO_DARK;
 
             int[] pixels = new int[w * h];
             bmp.getPixels(pixels, 0, w, 0, 0, w, h);
@@ -860,8 +921,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                     centerCount++;
                 }
             }
-            if (centerCount == 0 || (centerLumaSum / centerCount) < 18) {
-                return;
+            if (centerCount == 0 || (centerLumaSum / centerCount) < 14) {
+                return SCAN_TOO_DARK;
             }
 
             int topBars = 0;
@@ -881,18 +942,40 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 if (bars >= 4) {
                     float visibleRatio = (h - 2f * (bars + 1f)) / (float) h;
                     if (visibleRatio > 0.55f && visibleRatio < 0.96f) {
-                        float zoom = Math.min(1.45f, 1.0f / visibleRatio);
-                        letterboxZoom = zoom;
+                        final float targetZoom = Math.min(1.45f, 1.0f / visibleRatio);
                         letterboxLocked = true;
-                        Log.i(TAG, "Letterbox cropped: top=" + topBars + " bottom=" + bottomBars + " -> zoom=" + zoom);
-                        applyCenterCropTransform(currentVideoWidth, currentVideoHeight, letterboxZoom);
+                        Log.i(TAG, "Letterbox cropped: top=" + topBars + " bottom=" + bottomBars + " -> zoom=" + targetZoom);
+                        if (animateZoom) {
+                            animateLetterboxZoom(token, letterboxZoom, targetZoom);
+                        } else {
+                            letterboxZoom = targetZoom;
+                            applyCenterCropTransform(currentVideoWidth, currentVideoHeight, letterboxZoom);
+                        }
+                        return SCAN_CROPPED;
                     }
                 }
             }
+            return SCAN_FULL_16_9;
         } catch (Exception ignored) {
+            return SCAN_TOO_DARK;
         } finally {
             if (bmp != null) bmp.recycle();
         }
+    }
+
+    private void animateLetterboxZoom(int token, float fromZoom, float toZoom) {
+        if (zoomAnimator != null) zoomAnimator.cancel();
+        zoomAnimator = ValueAnimator.ofFloat(fromZoom, toZoom);
+        zoomAnimator.setDuration(260);
+        zoomAnimator.addUpdateListener(anim -> {
+            if (destroyed || token != loadToken.get()) {
+                anim.cancel();
+                return;
+            }
+            letterboxZoom = (Float) anim.getAnimatedValue();
+            applyCenterCropTransform(currentVideoWidth, currentVideoHeight, letterboxZoom);
+        });
+        zoomAnimator.start();
     }
 
     private static boolean isBlackBarRow(int[] pixels, int w, int y) {

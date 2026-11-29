@@ -43,7 +43,7 @@
 ## Installation
 
 ### 1. Download & Sideload the APK
-Download the latest `nuvio-ambient.apk` from the [**Releases**](https://github.com/iazifofficial/nuvio-ambient/releases) page and install it on your Android TV / Google TV box (via Downloader, Send Files to TV, or ADB):
+Download the latest `nuvio-ambient.apk` from the [**Releases**](https://github.com/azifmusheer/nuvio-ambient/releases) page and install it on your Android TV / Google TV box (via Downloader, Send Files to TV, or ADB):
 
 ```bash
 adb install -r nuvio-ambient.apk
