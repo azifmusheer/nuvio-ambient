@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nuvio.trailersaver"
-    android:versionCode="3"
-    android:versionName="1.2.0">
+    android:versionCode="4"
+    android:versionName="1.2.1">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -11,7 +11,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 
     <uses-feature
         android:name="android.software.leanback"
@@ -25,8 +24,7 @@
         android:banner="@drawable/app_banner"
         android:icon="@drawable/app_icon"
         android:label="Nuvio Ambient"
-        android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="true">
+        android:theme="@style/AppTheme">
 
         <service
             android:name=".TrailerDreamService"
@@ -60,19 +58,6 @@
             android:label="Nuvio Ambient Preview"
             android:launchMode="singleTop"
             android:theme="@style/FullscreenTheme" />
-
-        <service
-            android:name=".AmbientIdleService"
-            android:exported="true"
-            android:label="Nuvio Ambient (No-ADB Auto-Start)"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/ambient_idle_service" />
-        </service>
 
     </application>
 </manifest>

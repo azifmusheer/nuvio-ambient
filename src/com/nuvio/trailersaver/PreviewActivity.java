@@ -34,7 +34,6 @@ public class PreviewActivity extends Activity implements TrailerPlayerController
     @Override
     protected void onDestroy() {
         isActive = false;
-        AmbientIdleService.notifyUserActivity();
         if (controller != null) {
             controller.destroy();
             controller = null;

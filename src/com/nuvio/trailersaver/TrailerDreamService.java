@@ -31,7 +31,6 @@ public class TrailerDreamService extends DreamService implements TrailerPlayerCo
     @Override
     public void onDetachedFromWindow() {
         isActive = false;
-        AmbientIdleService.notifyUserActivity();
         if (controller != null) {
             controller.destroy();
             controller = null;

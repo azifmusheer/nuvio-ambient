@@ -312,37 +312,20 @@ public class SettingsActivity extends Activity {
                 addPillRow(
                         R.drawable.ic_opt_check,
                         "Default TV Screensaver",
-                        "Native Android TV, Nvidia Shield, Mi Box, or ADB/Shizuku",
+                        "Open Android TV Screen Saver picker to choose Nuvio Ambient",
                         isDefault ? "✓ Active" : "Set Default",
                         isDefault,
                         leftBackId,
                         this::activateOrOpenDreamSettings);
 
-                boolean noAdbOn = AmbientIdleService.isEnabled(this);
-                addToggleRow(
-                        R.drawable.ic_opt_bolt,
-                        "No-ADB Auto-Ambient",
-                        "Zero-PC mode for Google TV, Onn 4K, Chromecast & Fire TV",
-                        noAdbOn,
-                        leftBackId,
-                        this::openAccessibilitySetup);
-
                 addPillRow(
-                        R.drawable.ic_opt_clock,
-                        "Idle Timer",
-                        "Wait time for No-ADB Auto-Ambient (never interrupts playback)",
-                        config.idleMinutes + " min",
+                        R.drawable.ic_nav_tv,
+                        "Google TV / Onn 4K Setup",
+                        "View quick 2-line atvTools / ADB command for Google TV",
+                        "Guide",
                         false,
                         leftBackId,
-                        () -> {
-                            int idx = 0;
-                            for (int i = 0; i < AppConfig.IDLE_MINUTES.length; i++) {
-                                if (AppConfig.IDLE_MINUTES[i] == config.idleMinutes) { idx = i; break; }
-                            }
-                            config.idleMinutes = AppConfig.IDLE_MINUTES[(idx + 1) % AppConfig.IDLE_MINUTES.length];
-                            config.save(this);
-                            renderActiveTab(true);
-                        });
+                        this::showGoogleTvGuide);
 
                 addPillRow(
                         R.drawable.ic_opt_remote,
@@ -636,7 +619,6 @@ public class SettingsActivity extends Activity {
 
     private void updateSidebarStatus() {
         boolean nativeActive = isDefaultSystemDream();
-        boolean noAdbActive = AmbientIdleService.isEnabled(this);
 
         GradientDrawable dot = new GradientDrawable();
         dot.setShape(GradientDrawable.OVAL);
@@ -645,10 +627,6 @@ public class SettingsActivity extends Activity {
             dot.setColor(Color.parseColor("#4ADE80"));
             statusLabel.setText("Active Default");
             statusLabel.setTextColor(Color.parseColor("#4ADE80"));
-        } else if (noAdbActive) {
-            dot.setColor(Color.parseColor("#38BDF8"));
-            statusLabel.setText("Auto-Ambient On");
-            statusLabel.setTextColor(Color.parseColor("#38BDF8"));
         } else {
             dot.setColor(Color.parseColor("#FBBF24"));
             statusLabel.setText("Not Set Yet");
@@ -668,18 +646,6 @@ public class SettingsActivity extends Activity {
     }
 
     private void activateOrOpenDreamSettings() {
-        if (checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED) {
-            try {
-                Settings.Secure.putInt(getContentResolver(), "screensaver_enabled", 1);
-                Settings.Secure.putString(getContentResolver(), "screensaver_components", DREAM_COMPONENT);
-                updateSidebarStatus();
-                renderActiveTab(true);
-                Toast.makeText(this, "Nuvio Ambient is now your default TV screensaver!", Toast.LENGTH_LONG).show();
-                return;
-            } catch (Exception ignored) {
-            }
-        }
-
         Intent[] intents = new Intent[] {
             new Intent().setComponent(new ComponentName(
                     "com.android.tv.settings",
@@ -702,31 +668,19 @@ public class SettingsActivity extends Activity {
             }
         }
 
-        new AlertDialog.Builder(this)
-                .setTitle("Google TV / Restricted Device")
-                .setMessage("This TV hides the native Screen Saver picker.\n\n"
-                        + "Easiest (Zero PC / Zero ADB):\n"
-                        + "Enable \"No-ADB Auto-Ambient\" and flip Nuvio Ambient ON in Accessibility.\n\n"
-                        + "Or via ADB / atvTools:\n"
-                        + "adb shell settings put secure screensaver_components " + DREAM_COMPONENT)
-                .setPositiveButton("Open No-ADB Mode", (d, w) -> openAccessibilitySetup())
-                .setNegativeButton("Close", null)
-                .show();
+        showGoogleTvGuide();
     }
 
-    private void openAccessibilitySetup() {
-        try {
-            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-            Toast.makeText(
-                    this,
-                    "Enable \"Nuvio Ambient (No-ADB Auto-Start)\" to auto-launch on idle",
-                    Toast.LENGTH_LONG).show();
-        } catch (Exception e) {
-            Toast.makeText(
-                    this,
-                    "Open TV Settings > System > Accessibility > Nuvio Ambient",
-                    Toast.LENGTH_LONG).show();
-        }
+    private void showGoogleTvGuide() {
+        new AlertDialog.Builder(this)
+                .setTitle("Set Default on Google TV / Onn 4K")
+                .setMessage("Google TV hides third-party screensavers from its Settings menu.\n\n"
+                        + "Run these 2 lines once using atvTools (phone app) or ADB:\n\n"
+                        + "settings put secure screensaver_enabled 1\n\n"
+                        + "settings put secure screensaver_components " + DREAM_COMPONENT + "\n\n"
+                        + "After running this once, Nuvio Ambient stays your default screensaver across restarts.")
+                .setPositiveButton("Got it", null)
+                .show();
     }
 
     private int dp(int value) {
