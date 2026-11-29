@@ -1,21 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Subtle dark satin smoked-glass capsule -->
-    <item>
-        <shape android:shape="rectangle">
-            <solid android:color="#960E1118" />
-            <stroke android:width="1dp" android:color="#2EFFFFFF" />
-            <corners android:radius="999dp" />
-        </shape>
-    </item>
-    <!-- Whisper-thin top inner edge light -->
-    <item android:left="1dp" android:top="1dp" android:right="1dp" android:bottom="14dp">
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="270"
-                android:startColor="#1AFFFFFF"
-                android:endColor="#00FFFFFF" />
-            <corners android:radius="999dp" />
-        </shape>
-    </item>
-</layer-list>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#A60E1118" />
+    <stroke android:width="1dp" android:color="#2EFFFFFF" />
+    <corners android:radius="999dp" />
+</shape>

@@ -156,7 +156,7 @@ public class RegionalCatalogClient {
         List<TrailerItem> out = new ArrayList<>();
         out.addAll(fetchCategory(
                 ctx,
-                "reg_tamil_v1.json",
+                "reg_tamil_v2.json",
                 TAMIL_SEEDS,
                 "https://mediafusion.elfhosted.com/catalog/movie/tamil_hdrip.json",
                 "Tamil",
@@ -164,7 +164,7 @@ public class RegionalCatalogClient {
                 seenItemIds));
         out.addAll(fetchCategory(
                 ctx,
-                "reg_malayalam_v1.json",
+                "reg_malayalam_v2.json",
                 MALAYALAM_SEEDS,
                 "https://mediafusion.elfhosted.com/catalog/movie/malayalam_hdrip.json",
                 "Malayalam",
@@ -233,13 +233,17 @@ public class RegionalCatalogClient {
         }
 
         // Enrich all IDs in parallel via Cinemeta /meta/movie/<id>.json (6 threads -> ~2s total)
+        final Set<String> seedSet = new LinkedHashSet<>();
+        Collections.addAll(seedSet, seedIds);
+
         ExecutorService pool = Executors.newFixedThreadPool(6);
         List<Future<TrailerItem>> futures = new ArrayList<>();
         for (final String ttId : allIds) {
+            final boolean isSeed = seedSet.contains(ttId);
             futures.add(pool.submit(new Callable<TrailerItem>() {
                 @Override
                 public TrailerItem call() {
-                    return fetchMetaItem(ttId, tagLabel);
+                    return fetchMetaItem(ttId, tagLabel, isSeed);
                 }
             }));
         }
@@ -263,7 +267,7 @@ public class RegionalCatalogClient {
         return dedup(fetched, seenYtIds, seenItemIds);
     }
 
-    private static TrailerItem fetchMetaItem(String ttId, String tagLabel) {
+    private static TrailerItem fetchMetaItem(String ttId, String tagLabel, boolean isSeed) {
         try {
             String body = httpGet(META_BASE + ttId + ".json", 3500, 5000);
             if (body == null || body.length() < 40) return null;
@@ -280,6 +284,23 @@ public class RegionalCatalogClient {
             if (title.isEmpty()) return null;
 
             String year = extractYear(meta.optString("releaseInfo", ""));
+            String country = meta.optString("country", "");
+
+            // Strict validation for live-discovered regional titles so dubbed/mis-tagged
+            // non-Indian movies (e.g., Hollywood movies in MediaFusion) are NEVER labeled Tamil/Malayalam
+            boolean isSouthIndianTag = "Tamil".equals(tagLabel) || "Malayalam".equals(tagLabel);
+            if (isSouthIndianTag) {
+                if (!country.toLowerCase(java.util.Locale.US).contains("india")) {
+                    return null;
+                }
+                if (!isSeed && !year.isEmpty()) {
+                    try {
+                        if (Integer.parseInt(year) < 2010) return null;
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+
             String genres = joinGenresWithTag(meta.optJSONArray("genres"), tagLabel);
 
             String logo = meta.optString("logo", "").trim();
@@ -325,7 +346,7 @@ public class RegionalCatalogClient {
 
     private static String snapshotFileName(AppConfig cfg) {
         String raw = cfg.feed + "_" + cfg.genre + "_" + cfg.minYear;
-        return "pool_snap_v2_" + Math.abs(raw.hashCode()) + ".json";
+        return "pool_snap_v3_" + Math.abs(raw.hashCode()) + ".json";
     }
 
     private static List<TrailerItem> readItemListCache(Context ctx, String fileName, long ttlMs) {
