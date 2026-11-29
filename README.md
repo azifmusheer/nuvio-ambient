@@ -1,8 +1,12 @@
-# Nuvio Ambient
+<p align="center">
+  <img src="assets/app-icon.png" alt="Nuvio Ambient Icon" width="110" />
+</p>
 
-A lightweight (~70 KB), native **Android TV / Google TV `DreamService` screensaver** that turns your idle TV into an Apple TV–style live movie trailer showcase — complete with **official title logos**, **IMDb + Rotten Tomatoes ratings**, **animated live weather**, **790+ movies across global & regional cinema**, and **one-click deep linking** straight into **Nuvio**, **Stremio**, or **YouTube**.
+<h1 align="center">Nuvio Ambient</h1>
 
-Built with zero external dependencies, zero API keys, and tuned to run smoothly even on 2 GB RAM boxes like the Xiaomi Mi Box S (Android 8/9+).
+<p align="center">
+  A lightweight, native <strong>Android TV & Google TV screensaver</strong> that turns your idle TV into an Apple TV–style live movie trailer showcase — with official title logos, IMDb + Rotten Tomatoes scores, animated live weather, 790+ global & regional movies, and one-click deep links to <strong>Nuvio</strong>, <strong>Stremio</strong>, or <strong>YouTube</strong>.
+</p>
 
 ---
 
@@ -11,6 +15,9 @@ Built with zero external dependencies, zero API keys, and tuned to run smoothly 
 | Full-Screen Trailer + Official Logo + IMDb / RT / Audience + Animated Weather | Multi-Rating Pill Row & Live Local Weather |
 |---|---|
 | ![The Batman live preview](assets/preview-the-batman.png) | ![Sense and Sensibility live preview](assets/preview-sense-and-sensibility.png) |
+
+### Minimal 2-Pane TV Settings
+![Nuvio Ambient 2-Pane TV Settings](assets/preview-settings.png)
 
 ---
 
