@@ -12,12 +12,15 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -483,7 +486,43 @@ public class SettingsActivity extends Activity {
                         pill -> {
                             config.useFahrenheit = !config.useFahrenheit;
                             config.save(this);
+                            WeatherClient.invalidateWeatherCache(this);
                             pill.setText(config.useFahrenheit ? "Fahrenheit (°F)" : "Celsius (°C)");
+                        });
+
+                addPillRow(
+                        R.drawable.ic_opt_cloud,
+                        "Weather Location",
+                        "Choose Auto-Detect, browse Cities & Sub-Cities, or search",
+                        getWeatherLocationSummary(),
+                        "custom".equals(config.weatherLocationMode) && !config.weatherLocationName.isEmpty(),
+                        leftBackId,
+                        this::showWeatherLocationDialog);
+
+                addToggleRow(
+                        R.drawable.ic_opt_cloud,
+                        "Show Location Name",
+                        "Display selected city or sub-city name next to weather",
+                        config.showWeatherLocation,
+                        leftBackId,
+                        () -> {
+                            config.showWeatherLocation = !config.showWeatherLocation;
+                            config.save(this);
+                            WeatherClient.invalidateWeatherCache(this);
+                            return config.showWeatherLocation;
+                        });
+
+                addToggleRow(
+                        R.drawable.ic_opt_cloud,
+                        "Feels Like Temperature",
+                        "Show apparent ('Feels Like') temperature beside live weather",
+                        config.showFeelsLike,
+                        leftBackId,
+                        () -> {
+                            config.showFeelsLike = !config.showFeelsLike;
+                            config.save(this);
+                            WeatherClient.invalidateWeatherCache(this);
+                            return config.showFeelsLike;
                         });
 
                 addPillRow(
@@ -921,6 +960,173 @@ public class SettingsActivity extends Activity {
                         + "After running this once, Nuvio Ambient stays your default screensaver across restarts.")
                 .setPositiveButton("Got it", null)
                 .show();
+    }
+
+    private String getWeatherLocationSummary() {
+        if ("custom".equals(config.weatherLocationMode)
+                && config.weatherLocationName != null
+                && !config.weatherLocationName.trim().isEmpty()) {
+            return config.weatherLocationName.trim();
+        }
+        String cachedCity = WeatherClient.getCachedAutoCity(this);
+        return (cachedCity != null && !cachedCity.isEmpty())
+                ? ("Auto (" + cachedCity + ")")
+                : "Auto-Detect";
+    }
+
+    private void applySelectedWeatherLocation(WeatherClient.LocationOption loc, TextView locationPill) {
+        if (loc == null) return;
+        config.weatherLocationMode = "custom";
+        config.weatherLocationName = loc.name;
+        config.weatherLat = (float) loc.lat;
+        config.weatherLon = (float) loc.lon;
+        config.save(this);
+        WeatherClient.invalidateWeatherCache(this);
+        if (locationPill != null) {
+            locationPill.setText(getWeatherLocationSummary());
+        }
+        Toast.makeText(this, "Weather location: " + loc.name, Toast.LENGTH_SHORT).show();
+    }
+
+    private void showWeatherLocationDialog(final TextView locationPill) {
+        final List<WeatherLocations.CityGroup> directory = WeatherLocations.getDirectory();
+        final String[] items = new String[2 + directory.size()];
+        String autoCity = WeatherClient.getCachedAutoCity(this);
+        items[0] = (autoCity != null && !autoCity.isEmpty())
+                ? "Auto-Detect by IP (" + autoCity + ")"
+                : "Auto-Detect by IP";
+        items[1] = "Search Any City or Sub-City...";
+        for (int i = 0; i < directory.size(); i++) {
+            WeatherLocations.CityGroup group = directory.get(i);
+            items[2 + i] = group.cityName + "  (" + group.subCities.size() + " areas)";
+        }
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Weather Location")
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        config.weatherLocationMode = "auto";
+                        config.weatherLocationName = "";
+                        config.weatherLat = Float.NaN;
+                        config.weatherLon = Float.NaN;
+                        config.save(this);
+                        WeatherClient.invalidateWeatherCache(this);
+                        if (locationPill != null) {
+                            locationPill.setText(getWeatherLocationSummary());
+                        }
+                        Toast.makeText(this, "Weather location: Auto-Detect", Toast.LENGTH_SHORT).show();
+                    } else if (which == 1) {
+                        showWeatherSearchDialog(locationPill);
+                    } else {
+                        int groupIdx = which - 2;
+                        if (groupIdx >= 0 && groupIdx < directory.size()) {
+                            showSubCitiesDialog(directory.get(groupIdx), locationPill);
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showSubCitiesDialog(final WeatherLocations.CityGroup group, final TextView locationPill) {
+        final List<WeatherClient.LocationOption> subs = group.subCities;
+        final String[] labels = new String[subs.size()];
+        for (int i = 0; i < subs.size(); i++) {
+            WeatherClient.LocationOption loc = subs.get(i);
+            labels[i] = (loc.subtitle != null && !loc.subtitle.isEmpty())
+                    ? (loc.name + "  —  " + loc.subtitle)
+                    : loc.name;
+        }
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(group.cityName)
+                .setItems(labels, (dialog, which) -> {
+                    if (which >= 0 && which < subs.size()) {
+                        applySelectedWeatherLocation(subs.get(which), locationPill);
+                    }
+                })
+                .setNeutralButton("Back", (d, w) -> showWeatherLocationDialog(locationPill))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showWeatherSearchDialog(final TextView locationPill) {
+        final FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(22), dp(12), dp(22), dp(4));
+
+        final EditText input = new EditText(this);
+        input.setHint("City or sub-city (e.g. Wellawatte, Brooklyn, Shinjuku)");
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        wrap.addView(input, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Search City or Sub-City")
+                .setView(wrap)
+                .setPositiveButton("Search", (d, w) -> {
+                    String query = input.getText().toString().trim();
+                    if (!query.isEmpty()) {
+                        runWeatherLocationSearch(query, locationPill);
+                    }
+                })
+                .setNeutralButton("Back", (d, w) -> showWeatherLocationDialog(locationPill))
+                .setNegativeButton("Cancel", null)
+                .create();
+
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                String query = input.getText().toString().trim();
+                dialog.dismiss();
+                if (!query.isEmpty()) {
+                    runWeatherLocationSearch(query, locationPill);
+                }
+                return true;
+            }
+            return false;
+        });
+
+        dialog.show();
+        input.requestFocus();
+    }
+
+    private void runWeatherLocationSearch(final String query, final TextView locationPill) {
+        Toast.makeText(this, "Searching \"" + query + "\"...", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            final List<WeatherClient.LocationOption> results = WeatherClient.searchLocations(query);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (results == null || results.isEmpty()) {
+                    new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                            .setTitle("No Locations Found")
+                            .setMessage("No cities or sub-cities matched \"" + query + "\". Try another spelling or browse cities.")
+                            .setPositiveButton("Try Again", (d, w) -> showWeatherSearchDialog(locationPill))
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                    return;
+                }
+                final String[] labels = new String[results.size()];
+                for (int i = 0; i < results.size(); i++) {
+                    WeatherClient.LocationOption loc = results.get(i);
+                    labels[i] = (loc.subtitle != null && !loc.subtitle.isEmpty())
+                            ? (loc.name + "  —  " + loc.subtitle)
+                            : loc.name;
+                }
+                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Select Location (" + query + ")")
+                        .setItems(labels, (d, which) -> {
+                            if (which >= 0 && which < results.size()) {
+                                applySelectedWeatherLocation(results.get(which), locationPill);
+                            }
+                        })
+                        .setNeutralButton("Search Again", (d, w) -> showWeatherSearchDialog(locationPill))
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            });
+        }).start();
     }
 
     private int dp(int value) {

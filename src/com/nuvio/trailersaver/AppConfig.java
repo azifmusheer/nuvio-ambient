@@ -92,6 +92,12 @@ public class AppConfig {
     public boolean fillScreen = true;
     public boolean showLogos = true;
     public boolean showWeather = true;
+    public boolean showWeatherLocation = true;
+    public boolean showFeelsLike = true;
+    public String weatherLocationMode = "auto"; // "auto" or "custom"
+    public String weatherLocationName = "";
+    public float weatherLat = Float.NaN;
+    public float weatherLon = Float.NaN;
     public boolean useFahrenheit = false;
     public int clipDurationSec = 60;
     public int idleMinutes = 3;
@@ -112,6 +118,12 @@ public class AppConfig {
         cfg.fillScreen = sp.getBoolean("fillScreen", true);
         cfg.showLogos = sp.getBoolean("showLogos", true);
         cfg.showWeather = sp.getBoolean("showWeather", true);
+        cfg.showWeatherLocation = sp.getBoolean("showWeatherLocation", true);
+        cfg.showFeelsLike = sp.getBoolean("showFeelsLike", true);
+        cfg.weatherLocationMode = sp.getString("weatherLocationMode", "auto");
+        cfg.weatherLocationName = sp.getString("weatherLocationName", "");
+        cfg.weatherLat = sp.getFloat("weatherLat", Float.NaN);
+        cfg.weatherLon = sp.getFloat("weatherLon", Float.NaN);
         cfg.useFahrenheit = sp.getBoolean("useFahrenheit", false);
         cfg.clipDurationSec = sp.getInt("clipDurationSec", 60);
         cfg.idleMinutes = sp.getInt("idleMinutes", 3);
@@ -188,6 +200,12 @@ public class AppConfig {
             .putBoolean("fillScreen", fillScreen)
             .putBoolean("showLogos", showLogos)
             .putBoolean("showWeather", showWeather)
+            .putBoolean("showWeatherLocation", showWeatherLocation)
+            .putBoolean("showFeelsLike", showFeelsLike)
+            .putString("weatherLocationMode", weatherLocationMode)
+            .putString("weatherLocationName", weatherLocationName)
+            .putFloat("weatherLat", weatherLat)
+            .putFloat("weatherLon", weatherLon)
             .putBoolean("useFahrenheit", useFahrenheit)
             .putInt("clipDurationSec", clipDurationSec)
             .putInt("idleMinutes", idleMinutes)

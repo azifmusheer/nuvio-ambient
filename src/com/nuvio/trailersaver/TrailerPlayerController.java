@@ -1,30 +1,37 @@
 package com.nuvio.trailersaver;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
+import android.graphics.Shader;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.media.PlaybackParams;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
+import android.view.animation.LinearInterpolator;
 import android.widget.ImageView;
 import android.widget.TextClock;
 import android.widget.TextView;
 
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -32,6 +39,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -142,6 +150,31 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private boolean videoRevealed = false;
     private boolean probeStarted = false;
     private ValueAnimator zoomAnimator;
+
+    private static class RatingAnimTarget {
+        final View pillView;
+        final TextView scoreView;
+        final float targetValue;
+        final String targetText;
+        final boolean isDecimal;
+        final String suffix;
+
+        RatingAnimTarget(View pillView, TextView scoreView, float targetValue, String targetText,
+                         boolean isDecimal, String suffix) {
+            this.pillView = pillView;
+            this.scoreView = scoreView;
+            this.targetValue = targetValue;
+            this.targetText = targetText;
+            this.isDecimal = isDecimal;
+            this.suffix = suffix;
+        }
+    }
+
+    private final List<ValueAnimator> ratingAnimators = new ArrayList<>();
+    private final List<RatingAnimTarget> pendingRatingIntros = new ArrayList<>();
+    private static boolean blurReflectionChecked = false;
+    private static Method createBlurEffectMethod;
+    private static Method setRenderEffectMethod;
 
     private final Runnable advanceRunnable = new Runnable() {
         @Override
@@ -260,7 +293,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
     private void refreshWeatherAsync() {
         executor.execute(() -> {
-            WeatherClient.WeatherInfo info = WeatherClient.fetchWeather(host.getHostContext(), config.useFahrenheit);
+            WeatherClient.WeatherInfo info = WeatherClient.fetchWeather(host.getHostContext(), config);
             if (destroyed || info == null || info.label == null || info.label.isEmpty()) return;
             mainHandler.post(() -> {
                 if (destroyed || weatherText == null) return;
@@ -442,9 +475,19 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             titleText.setVisibility(View.VISIBLE);
         }
 
+        cancelRatingAnimations();
+
         if (item.imdbRating != null && !item.imdbRating.isEmpty() && !"N/A".equalsIgnoreCase(item.imdbRating)) {
-            ratingBadge.setText(item.imdbRating);
-            if (imdbPill != null) imdbPill.setVisibility(View.VISIBLE);
+            if (imdbPill != null) {
+                float parsed = parseRatingFloat(item.imdbRating);
+                if (parsed >= 0f) {
+                    queueOrAnimateRating(imdbPill, ratingBadge, parsed, item.imdbRating, true, "");
+                } else {
+                    ratingBadge.setText(item.imdbRating);
+                    resetPillVisualState(imdbPill);
+                    imdbPill.setVisibility(View.VISIBLE);
+                }
+            }
         } else {
             if (imdbPill != null) imdbPill.setVisibility(View.GONE);
         }
@@ -461,8 +504,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 rtCriticsBadge.setCompoundDrawablesRelativeWithIntrinsicBounds(
                         fresh ? R.drawable.ic_rt_tomato : R.drawable.ic_rt_splat, 0, 0, 0);
                 rtCriticsBadge.setTextColor(0xFFF8FAFC);
-                rtCriticsBadge.setText(extra.rtCritics + "%");
-                rtCriticsBadge.setVisibility(View.VISIBLE);
+                queueOrAnimateRating(rtCriticsBadge, rtCriticsBadge, extra.rtCritics,
+                        extra.rtCritics + "%", false, "%");
             } else {
                 rtCriticsBadge.setVisibility(View.GONE);
             }
@@ -474,8 +517,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 rtAudienceBadge.setCompoundDrawablesRelativeWithIntrinsicBounds(
                         R.drawable.ic_rt_popcorn, 0, 0, 0);
                 rtAudienceBadge.setTextColor(0xFFF8FAFC);
-                rtAudienceBadge.setText(extra.rtAudience + "%");
-                rtAudienceBadge.setVisibility(View.VISIBLE);
+                queueOrAnimateRating(rtAudienceBadge, rtAudienceBadge, extra.rtAudience,
+                        extra.rtAudience + "%", false, "%");
             } else {
                 rtAudienceBadge.setVisibility(View.GONE);
             }
@@ -489,11 +532,153 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 metacriticBadge.setBackgroundResource(R.drawable.satin_pill_bg);
                 metacriticBadge.setCompoundDrawablesRelativeWithIntrinsicBounds(iconRes, 0, 0, 0);
                 metacriticBadge.setTextColor(0xFFF8FAFC);
-                metacriticBadge.setText(String.valueOf(extra.metacritic));
-                metacriticBadge.setVisibility(View.VISIBLE);
+                queueOrAnimateRating(metacriticBadge, metacriticBadge, extra.metacritic,
+                        String.valueOf(extra.metacritic), false, "");
             } else {
                 metacriticBadge.setVisibility(View.GONE);
             }
+        }
+    }
+
+    private float parseRatingFloat(String text) {
+        try {
+            return Float.parseFloat(text.trim());
+        } catch (Exception e) {
+            return -1f;
+        }
+    }
+
+    private void cancelRatingAnimations() {
+        pendingRatingIntros.clear();
+        for (ValueAnimator anim : ratingAnimators) {
+            try {
+                anim.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        ratingAnimators.clear();
+    }
+
+    private void resetPillVisualState(View pillView) {
+        if (pillView == null) return;
+        pillView.setAlpha(1f);
+        pillView.setScaleX(1f);
+        pillView.setScaleY(1f);
+        pillView.setTranslationY(0f);
+        applyPillBlurIfSupported(pillView, 0f);
+    }
+
+    private void queueOrAnimateRating(View pillView, TextView scoreView, float targetValue,
+                                      String targetText, boolean isDecimal, String suffix) {
+        if (pillView == null || scoreView == null) return;
+        scoreView.setFontFeatureSettings("tnum");
+        int fixedWidth = scoreView.getCompoundPaddingLeft()
+                + scoreView.getCompoundPaddingRight()
+                + (int) Math.ceil(scoreView.getPaint().measureText(targetText));
+        scoreView.setMinWidth(fixedWidth);
+        scoreView.setGravity(Gravity.CENTER_VERTICAL);
+        scoreView.setText(isDecimal ? "0.0" : ("0" + suffix));
+
+        float density = host.getHostContext().getResources().getDisplayMetrics().density;
+        pillView.setAlpha(0f);
+        pillView.setScaleX(0.84f);
+        pillView.setScaleY(0.84f);
+        pillView.setTranslationY(6f * density);
+        applyPillBlurIfSupported(pillView, 6f);
+        pillView.setVisibility(View.VISIBLE);
+
+        RatingAnimTarget target = new RatingAnimTarget(pillView, scoreView, targetValue, targetText, isDecimal, suffix);
+        if (videoRevealed) {
+            int staggerIdx = ratingAnimators.size();
+            startRatingPopAnimator(target, staggerIdx);
+        } else {
+            pendingRatingIntros.add(target);
+        }
+    }
+
+    private void playPendingRatingsIntro() {
+        if (pendingRatingIntros.isEmpty()) return;
+        List<RatingAnimTarget> batch = new ArrayList<>(pendingRatingIntros);
+        pendingRatingIntros.clear();
+        for (int i = 0; i < batch.size(); i++) {
+            startRatingPopAnimator(batch.get(i), i);
+        }
+    }
+
+    private void startRatingPopAnimator(RatingAnimTarget target, int staggerIndex) {
+        final float density = host.getHostContext().getResources().getDisplayMetrics().density;
+        final ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(950L);
+        anim.setStartDelay(staggerIndex * 85L);
+        anim.setInterpolator(new LinearInterpolator());
+
+        anim.addUpdateListener(a -> {
+            if (destroyed) return;
+            float t = (Float) a.getAnimatedValue();
+            float elapsedMs = t * 950f;
+            float slideP = Math.min(1f, elapsedMs / 580f);
+            float countP = Math.min(1f, Math.max(0f, (elapsedMs - 60f) / 890f));
+
+            float invSlide = 1f - slideP;
+            float easedSlide = 1f - (invSlide * invSlide * invSlide);
+            float c1 = 1.35f;
+            float c3 = c1 + 1f;
+            float sMinus1 = slideP - 1f;
+            float springBack = 1f + c3 * (sMinus1 * sMinus1 * sMinus1) + c1 * (sMinus1 * sMinus1);
+
+            float invCount = 1f - countP;
+            float easedCount = 1f - (invCount * invCount * invCount);
+
+            target.pillView.setAlpha(Math.min(1f, slideP * 1.6f));
+            float scale = 0.84f + 0.16f * springBack;
+            target.pillView.setScaleX(scale);
+            target.pillView.setScaleY(scale);
+            target.pillView.setTranslationY((6f * density) * (1f - easedSlide));
+
+            float blurPx = 6f * (1f - Math.min(1f, slideP * 1.35f));
+            applyPillBlurIfSupported(target.pillView, blurPx <= 0.25f ? 0f : blurPx);
+
+            float currentVal = target.targetValue * easedCount;
+            if (target.isDecimal) {
+                target.scoreView.setText(String.format(Locale.US, "%.1f", currentVal));
+            } else {
+                target.scoreView.setText(Math.round(currentVal) + target.suffix);
+            }
+        });
+
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                ratingAnimators.remove(anim);
+                if (destroyed) return;
+                target.scoreView.setMinWidth(0);
+                target.scoreView.setText(target.targetText);
+                resetPillVisualState(target.pillView);
+            }
+        });
+
+        ratingAnimators.add(anim);
+        anim.start();
+    }
+
+    private static void applyPillBlurIfSupported(View view, float radiusPx) {
+        if (Build.VERSION.SDK_INT < 31 || view == null) return;
+        try {
+            if (!blurReflectionChecked) {
+                blurReflectionChecked = true;
+                Class<?> renderEffectCls = Class.forName("android.graphics.RenderEffect");
+                createBlurEffectMethod = renderEffectCls.getMethod(
+                        "createBlurEffect", float.class, float.class, Shader.TileMode.class);
+                setRenderEffectMethod = View.class.getMethod("setRenderEffect", renderEffectCls);
+            }
+            if (setRenderEffectMethod == null || createBlurEffectMethod == null) return;
+            if (radiusPx <= 0.25f) {
+                setRenderEffectMethod.invoke(view, new Object[] { null });
+            } else {
+                Object effect = createBlurEffectMethod.invoke(null, radiusPx, radiusPx, Shader.TileMode.CLAMP);
+                setRenderEffectMethod.invoke(view, effect);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1363,6 +1548,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         Log.i(TAG, "Revealing pre-cropped video (zoom=" + letterboxZoom + ")");
         videoView.animate().cancel();
         videoView.animate().alpha(1f).setDuration(320).start();
+        playPendingRatingsIntro();
     }
 
     private int detectLetterboxAndZoom(int token, boolean animateZoom) {
@@ -1609,6 +1795,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     public void destroy() {
         destroyed = true;
         loadToken.incrementAndGet();
+        cancelRatingAnimations();
         clearPrefetched();
         mainHandler.removeCallbacksAndMessages(null);
         releasePlayers();

@@ -96,9 +96,12 @@
 
             <!-- Satin Smoked-Glass Rating Pills Row -->
             <LinearLayout
+                android:id="@+id/ratingsRow"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -268,14 +271,17 @@
                     android:id="@+id/weatherText"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
                     android:fontFamily="sans-serif"
+                    android:maxWidth="520dp"
                     android:shadowColor="#BB000000"
                     android:shadowDx="0"
                     android:shadowDy="1"
                     android:shadowRadius="5"
+                    android:singleLine="true"
                     android:text=""
                     android:textColor="#CCFFFFFF"
-                    android:textSize="15sp"
+                    android:textSize="14.5sp"
                     android:visibility="gone" />
 
                 <TextClock
