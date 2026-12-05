@@ -385,8 +385,8 @@ public class YouTubeExtractor {
     }
 
     /**
-     * Fetches the VISIONOS HLS master playlist and registers a minimal 720p H.264 + AAC
-     * master playlist on LocalHlsProxy so a single native MediaPlayer plays synchronized A/V.
+     * Fetches the VISIONOS/IOS HLS master playlist and registers a hardware-friendly
+     * <=720p30 H.264 + primary stereo AAC master playlist on LocalHlsProxy with RAM segment caching.
      */
     private static String buildPinnedHlsProxyUrl(String manifestUrl, String userAgent) {
         HttpURLConnection conn = null;
@@ -399,6 +399,7 @@ public class YouTubeExtractor {
 
             String[] lines = body.split("\\r?\\n");
             java.util.Map<String, String> audioLines = new java.util.HashMap<>();
+            java.util.Map<String, Integer> audioScores = new java.util.HashMap<>();
 
             String bestStreamInf = null;
             String bestVariantUri = null;
@@ -410,7 +411,18 @@ public class YouTubeExtractor {
                 if (line.startsWith("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO")) {
                     String gid = extractAttr(line, "GROUP-ID");
                     if (!gid.isEmpty()) {
-                        audioLines.put(gid, line);
+                        int aScore = 0;
+                        if ("YES".equalsIgnoreCase(extractAttr(line, "DEFAULT"))) aScore += 1000;
+                        if ("YES".equalsIgnoreCase(extractAttr(line, "AUTOSELECT"))) aScore += 200;
+                        String lang = extractAttr(line, "LANGUAGE").toLowerCase(java.util.Locale.US);
+                        if (lang.startsWith("en")) aScore += 300;
+                        String name = extractAttr(line, "NAME").toLowerCase(java.util.Locale.US);
+                        if (!name.contains("descriptive") && !name.contains("commentary")) aScore += 150;
+                        Integer prev = audioScores.get(gid);
+                        if (prev == null || aScore > prev) {
+                            audioScores.put(gid, aScore);
+                            audioLines.put(gid, line);
+                        }
                     }
                     continue;
                 }
@@ -420,7 +432,6 @@ public class YouTubeExtractor {
                     if (uri.isEmpty() || uri.startsWith("#")) continue;
 
                     String codecs = extractAttr(line, "CODECS");
-                    // Prefer hardware H.264 (avc1) on Android 9 TV boxes; skip HDR
                     String vRange = extractAttr(line, "VIDEO-RANGE");
                     if (!vRange.isEmpty() && !"SDR".equalsIgnoreCase(vRange)) continue;
 
@@ -435,18 +446,30 @@ public class YouTubeExtractor {
                     }
                     if (h <= 0 || h > 1080) continue;
 
+                    double fps = 30.0;
+                    String fpsStr = extractAttr(line, "FRAME-RATE");
+                    if (!fpsStr.isEmpty()) {
+                        try {
+                            fps = Double.parseDouble(fpsStr);
+                        } catch (Exception ignored) {}
+                    }
+
                     String audioGroup = extractAttr(line, "AUDIO");
                     boolean isAvc = codecs.isEmpty() || codecs.contains("avc1");
+                    boolean is30Fps = fps <= 30.5;
                     boolean is128kAudio = "234".equals(audioGroup) || codecs.contains("mp4a.40.2");
                     boolean isLandscape = w >= h;
+                    long bw = parseLong(extractAttr(line, "BANDWIDTH"));
 
                     int score = 0;
-                    if (isAvc) score += 10000;
+                    if (isAvc) score += 12000;
                     if (isLandscape) score += 5000;
-                    if (h == 720) score += 3000;
+                    if (is30Fps) score += 4000;
+                    if (h == 720) score += 3500;
                     else if (h <= 720) score += h * 3;
                     else score += (2000 - h);
-                    if (is128kAudio) score += 500;
+                    if (is128kAudio) score += 800;
+                    if (bw > 0 && bw <= 4500000L) score += 400;
 
                     if (score > bestScore) {
                         bestScore = score;
@@ -460,18 +483,33 @@ public class YouTubeExtractor {
             if (bestStreamInf == null || bestVariantUri == null) return null;
 
             String cleanStreamInf = bestStreamInf.replaceAll(",?SUBTITLES=\"[^\"]*\"", "");
+            String chosenAudioLine = null;
+            if (!bestAudioGroup.isEmpty() && audioLines.containsKey(bestAudioGroup)) {
+                chosenAudioLine = audioLines.get(bestAudioGroup);
+            } else if (!audioLines.isEmpty()) {
+                chosenAudioLine = audioLines.values().iterator().next();
+            }
+
+            String audioUpstreamUri = null;
+            if (chosenAudioLine != null) {
+                audioUpstreamUri = extractAttr(chosenAudioLine, "URI");
+                if (!audioUpstreamUri.isEmpty()) {
+                    chosenAudioLine = chosenAudioLine.replace("URI=\"" + audioUpstreamUri + "\"", "URI=\"__NUVIO_AUDIO_URI__\"");
+                } else {
+                    audioUpstreamUri = null;
+                }
+            }
+
             StringBuilder sb = new StringBuilder();
             sb.append("#EXTM3U\n");
             sb.append("#EXT-X-INDEPENDENT-SEGMENTS\n");
-            if (!bestAudioGroup.isEmpty() && audioLines.containsKey(bestAudioGroup)) {
-                sb.append(audioLines.get(bestAudioGroup)).append("\n");
-            } else if (!audioLines.isEmpty()) {
-                sb.append(audioLines.values().iterator().next()).append("\n");
+            if (chosenAudioLine != null) {
+                sb.append(chosenAudioLine).append("\n");
             }
             sb.append(cleanStreamInf).append("\n");
-            sb.append(bestVariantUri).append("\n");
+            sb.append("__NUVIO_VIDEO_URI__\n");
 
-            return LocalHlsProxy.registerMasterPlaylist(sb.toString());
+            return LocalHlsProxy.registerHlsStream(sb.toString(), bestVariantUri, audioUpstreamUri, userAgent);
         } catch (Exception e) {
             Log.w(TAG, "HLS proxy build failed: " + e.getMessage());
             return null;

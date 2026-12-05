@@ -91,6 +91,7 @@ public class AppConfig {
     public String okAction = OK_ACTION_NUVIO;
     public boolean fillScreen = true;
     public boolean showLogos = true;
+    public boolean showCast = true;
     public boolean showWeather = true;
     public boolean showWeatherLocation = true;
     public boolean showFeelsLike = true;
@@ -117,6 +118,7 @@ public class AppConfig {
         cfg.okAction = sp.getString("okAction", cfg.openInNuvioOnOk ? OK_ACTION_NUVIO : OK_ACTION_EXIT);
         cfg.fillScreen = sp.getBoolean("fillScreen", true);
         cfg.showLogos = sp.getBoolean("showLogos", true);
+        cfg.showCast = sp.getBoolean("showCast", true);
         cfg.showWeather = sp.getBoolean("showWeather", true);
         cfg.showWeatherLocation = sp.getBoolean("showWeatherLocation", true);
         cfg.showFeelsLike = sp.getBoolean("showFeelsLike", true);
@@ -199,6 +201,7 @@ public class AppConfig {
             .putString("okAction", okAction)
             .putBoolean("fillScreen", fillScreen)
             .putBoolean("showLogos", showLogos)
+            .putBoolean("showCast", showCast)
             .putBoolean("showWeather", showWeather)
             .putBoolean("showWeatherLocation", showWeatherLocation)
             .putBoolean("showFeelsLike", showFeelsLike)

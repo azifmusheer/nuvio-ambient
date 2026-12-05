@@ -18,6 +18,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -25,8 +26,11 @@ import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextClock;
 import android.widget.TextView;
 
@@ -38,9 +42,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -63,6 +69,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         final YouTubeMediaDataSource audioDataSource;
         final Bitmap logoBitmap;
         final RatingsClient.ExtraRatings extraRatings;
+        final List<CastClient.CastMember> castMembers;
 
         PreparedTrailer(
                 int index,
@@ -71,7 +78,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 YouTubeMediaDataSource videoDataSource,
                 YouTubeMediaDataSource audioDataSource,
                 Bitmap logoBitmap,
-                RatingsClient.ExtraRatings extraRatings) {
+                RatingsClient.ExtraRatings extraRatings,
+                List<CastClient.CastMember> castMembers) {
             this.index = index;
             this.item = item;
             this.stream = stream;
@@ -79,6 +87,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             this.audioDataSource = audioDataSource;
             this.logoBitmap = logoBitmap;
             this.extraRatings = extraRatings;
+            this.castMembers = castMembers;
         }
 
         void close() {
@@ -87,13 +96,20 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             if (logoBitmap != null && !logoBitmap.isRecycled()) {
                 logoBitmap.recycle();
             }
+            if (castMembers != null) {
+                for (CastClient.CastMember m : castMembers) {
+                    if (m != null) m.recycle();
+                }
+            }
         }
     }
 
     private final Host host;
     private final AppConfig config;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService executor = Executors.newFixedThreadPool(4);
+    private final ExecutorService executor = Executors.newFixedThreadPool(5);
+    private final ExecutorService prefetchExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService assetPool = Executors.newCachedThreadPool();
     private final AtomicInteger loadToken = new AtomicInteger(0);
     private final AtomicInteger prefetchToken = new AtomicInteger(0);
 
@@ -105,6 +121,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private TextView rtCriticsBadge;
     private TextView rtAudienceBadge;
     private TextView metacriticBadge;
+    private LinearLayout castContainer;
     private TextView subtitleText;
     private TextView hintText;
     private WeatherIconView weatherIcon;
@@ -132,8 +149,10 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private int targetStartSeekMs = 0;
     private float currentAudioSpeed = 1.0f;
 
+    private static final int MAX_PREFETCH = 2;
     private final Object prefetchLock = new Object();
-    private PreparedTrailer prefetchedNext = null;
+    private final Queue<PreparedTrailer> prefetchedQueue = new LinkedList<>();
+    private int prefetchedTailIndex = -1;
     private boolean prefetchInFlight = false;
 
     private final List<TrailerItem> items = new ArrayList<>();
@@ -172,6 +191,9 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
     private final List<ValueAnimator> ratingAnimators = new ArrayList<>();
     private final List<RatingAnimTarget> pendingRatingIntros = new ArrayList<>();
+    private final List<ValueAnimator> castAnimators = new ArrayList<>();
+    private final List<View> pendingCastIntros = new ArrayList<>();
+    private final List<CastClient.CastMember> activeCastMembers = new ArrayList<>();
     private static boolean blurReflectionChecked = false;
     private static Method createBlurEffectMethod;
     private static Method setRenderEffectMethod;
@@ -201,7 +223,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         public void run() {
             if (destroyed || !playbackStarted) return;
             syncAudioToVideoTick();
-            mainHandler.postDelayed(this, 250L);
+            mainHandler.postDelayed(this, 400L);
         }
     };
 
@@ -232,6 +254,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         rtCriticsBadge = root.findViewById(R.id.rtCriticsBadge);
         rtAudienceBadge = root.findViewById(R.id.rtAudienceBadge);
         metacriticBadge = root.findViewById(R.id.metacriticBadge);
+        castContainer = root.findViewById(R.id.castContainer);
         subtitleText = root.findViewById(R.id.subtitleText);
         hintText = root.findViewById(R.id.hintText);
         weatherIcon = root.findViewById(R.id.weatherIcon);
@@ -452,7 +475,11 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         playIndex(currentIndex);
     }
 
-    private void applyMetadataUi(TrailerItem item, Bitmap logoBmp, RatingsClient.ExtraRatings extra) {
+    private void applyMetadataUi(
+            TrailerItem item,
+            Bitmap logoBmp,
+            RatingsClient.ExtraRatings extra,
+            List<CastClient.CastMember> cast) {
         // Swap logo bitmap safely
         if (activeLogoBitmap != null && activeLogoBitmap != logoBmp && !activeLogoBitmap.isRecycled()) {
             logoImage.setImageDrawable(null);
@@ -476,6 +503,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         }
 
         cancelRatingAnimations();
+        cancelCastAnimations();
 
         if (item.imdbRating != null && !item.imdbRating.isEmpty() && !"N/A".equalsIgnoreCase(item.imdbRating)) {
             if (imdbPill != null) {
@@ -493,6 +521,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         }
 
         applyExtraRatingsUi(extra);
+        applyCastUi(cast);
         subtitleText.setText(item.getSubtitle());
     }
 
@@ -608,34 +637,35 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private void startRatingPopAnimator(RatingAnimTarget target, int staggerIndex) {
         final float density = host.getHostContext().getResources().getDisplayMetrics().density;
         final ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
-        anim.setDuration(950L);
-        anim.setStartDelay(staggerIndex * 85L);
+        final long durationMs = 1650L;
+        anim.setDuration(durationMs);
+        anim.setStartDelay(180L + (staggerIndex * 170L));
         anim.setInterpolator(new LinearInterpolator());
 
         anim.addUpdateListener(a -> {
             if (destroyed) return;
             float t = (Float) a.getAnimatedValue();
-            float elapsedMs = t * 950f;
-            float slideP = Math.min(1f, elapsedMs / 580f);
-            float countP = Math.min(1f, Math.max(0f, (elapsedMs - 60f) / 890f));
+            float elapsedMs = t * durationMs;
+            float slideP = Math.min(1f, elapsedMs / 920f);
+            float countP = Math.min(1f, Math.max(0f, (elapsedMs - 90f) / 1560f));
 
             float invSlide = 1f - slideP;
-            float easedSlide = 1f - (invSlide * invSlide * invSlide);
-            float c1 = 1.35f;
+            float easedSlide = 1f - (invSlide * invSlide * invSlide * invSlide);
+            float c1 = 1.25f;
             float c3 = c1 + 1f;
             float sMinus1 = slideP - 1f;
             float springBack = 1f + c3 * (sMinus1 * sMinus1 * sMinus1) + c1 * (sMinus1 * sMinus1);
 
             float invCount = 1f - countP;
-            float easedCount = 1f - (invCount * invCount * invCount);
+            float easedCount = 1f - (invCount * invCount * invCount * invCount);
 
-            target.pillView.setAlpha(Math.min(1f, slideP * 1.6f));
+            target.pillView.setAlpha(Math.min(1f, slideP * 1.45f));
             float scale = 0.84f + 0.16f * springBack;
             target.pillView.setScaleX(scale);
             target.pillView.setScaleY(scale);
-            target.pillView.setTranslationY((6f * density) * (1f - easedSlide));
+            target.pillView.setTranslationY((7f * density) * (1f - easedSlide));
 
-            float blurPx = 6f * (1f - Math.min(1f, slideP * 1.35f));
+            float blurPx = 7f * (1f - Math.min(1f, slideP * 1.25f));
             applyPillBlurIfSupported(target.pillView, blurPx <= 0.25f ? 0f : blurPx);
 
             float currentVal = target.targetValue * easedCount;
@@ -659,6 +689,206 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
         ratingAnimators.add(anim);
         anim.start();
+    }
+
+    private void cancelCastAnimations() {
+        pendingCastIntros.clear();
+        for (ValueAnimator anim : castAnimators) {
+            try {
+                anim.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        castAnimators.clear();
+        if (castContainer != null) {
+            castContainer.removeAllViews();
+            castContainer.setVisibility(View.GONE);
+        }
+        for (CastClient.CastMember m : activeCastMembers) {
+            if (m != null) m.recycle();
+        }
+        activeCastMembers.clear();
+    }
+
+    private void applyCastUi(List<CastClient.CastMember> members) {
+        if (castContainer == null) return;
+        castContainer.removeAllViews();
+        pendingCastIntros.clear();
+
+        if (!config.showCast || members == null || members.isEmpty()) {
+            castContainer.setVisibility(View.GONE);
+            return;
+        }
+
+        activeCastMembers.clear();
+        activeCastMembers.addAll(members);
+
+        Context ctx = host.getHostContext();
+        float density = ctx.getResources().getDisplayMetrics().density;
+        int maxRowWidthPx = Math.round(480f * density);
+        int pillGapPx = Math.round(5f * density);
+        int rowGapPx = Math.round(5f * density);
+
+        LinearLayout currentRow = createCastRow(ctx);
+        int currentRowWidth = 0;
+        castContainer.addView(currentRow);
+
+        int count = Math.min(7, members.size());
+        for (int i = 0; i < count; i++) {
+            CastClient.CastMember m = members.get(i);
+            View pill = createCastGlassPill(ctx, m, density);
+            pill.measure(
+                    View.MeasureSpec.makeMeasureSpec(maxRowWidthPx, View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            int pillW = pill.getMeasuredWidth();
+
+            if (currentRow.getChildCount() > 0 && (currentRowWidth + pillGapPx + pillW) > maxRowWidthPx) {
+                currentRow = createCastRow(ctx);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = rowGapPx;
+                castContainer.addView(currentRow, rlp);
+                currentRowWidth = 0;
+            }
+
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.setMarginEnd(pillGapPx);
+            currentRow.addView(pill, plp);
+            currentRowWidth += pillW + pillGapPx;
+
+            pill.setAlpha(0f);
+            pill.setScaleX(1.16f);
+            pill.setScaleY(1.16f);
+            pill.setTranslationY(-4f * density);
+            applyPillBlurIfSupported(pill, 6.5f);
+
+            if (videoRevealed) {
+                startCastFocusBloomAnimator(pill, i);
+            } else {
+                pendingCastIntros.add(pill);
+            }
+        }
+        castContainer.setVisibility(View.VISIBLE);
+    }
+
+    private LinearLayout createCastRow(Context ctx) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+        return row;
+    }
+
+    private View createCastGlassPill(Context ctx, CastClient.CastMember member, float density) {
+        LinearLayout pill = new LinearLayout(ctx);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setBackgroundResource(R.drawable.satin_pill_bg);
+        int padS = Math.round(3.5f * density);
+        int padV = Math.round(2.5f * density);
+        int padE = Math.round(9f * density);
+        pill.setPadding(padS, padV, padE, padV);
+
+        int avatarPx = Math.round(22f * density);
+        ImageView avatar = new ImageView(ctx);
+        avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (member.avatarBitmap != null && !member.avatarBitmap.isRecycled()) {
+            avatar.setImageBitmap(member.avatarBitmap);
+        }
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(avatarPx, avatarPx);
+        alp.setMarginEnd(Math.round(5.5f * density));
+        pill.addView(avatar, alp);
+
+        LinearLayout textCol = new LinearLayout(ctx);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        int maxTextPx = Math.round(98f * density);
+        TextView nameTv = new TextView(ctx);
+        nameTv.setText(member.name);
+        nameTv.setTextColor(0xFFF8FAFC);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f);
+        nameTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(TextUtils.TruncateAt.END);
+        nameTv.setMaxWidth(maxTextPx);
+        textCol.addView(nameTv);
+
+        if (member.character != null && !member.character.isEmpty()) {
+            TextView roleTv = new TextView(ctx);
+            roleTv.setText(member.character);
+            roleTv.setTextColor(0xFFB4BFCE);
+            roleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.3f);
+            roleTv.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+            roleTv.setSingleLine(true);
+            roleTv.setEllipsize(TextUtils.TruncateAt.END);
+            roleTv.setMaxWidth(maxTextPx);
+            textCol.addView(roleTv);
+        }
+
+        pill.addView(textCol);
+        return pill;
+    }
+
+    private void playPendingCastIntro() {
+        if (pendingCastIntros.isEmpty()) return;
+        List<View> batch = new ArrayList<>(pendingCastIntros);
+        pendingCastIntros.clear();
+        for (int i = 0; i < batch.size(); i++) {
+            startCastFocusBloomAnimator(batch.get(i), i);
+        }
+    }
+
+    private void startCastFocusBloomAnimator(final View pill, int index) {
+        final float density = host.getHostContext().getResources().getDisplayMetrics().density;
+        final ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(1150L);
+        anim.setStartDelay(320L + (index * 130L));
+        anim.setInterpolator(new DecelerateInterpolator(2.3f));
+
+        anim.addUpdateListener(a -> {
+            if (destroyed) return;
+            float p = (Float) a.getAnimatedValue();
+            pill.setAlpha(Math.min(1f, p * 1.4f));
+            float scale = 1.16f - (0.16f * p);
+            pill.setScaleX(scale);
+            pill.setScaleY(scale);
+            pill.setTranslationY((-4f * density) * (1f - p));
+            float blurPx = 6.5f * (1f - Math.min(1f, p * 1.25f));
+            applyPillBlurIfSupported(pill, blurPx <= 0.25f ? 0f : blurPx);
+        });
+
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                castAnimators.remove(anim);
+                if (destroyed) return;
+                resetPillVisualState(pill);
+            }
+        });
+
+        castAnimators.add(anim);
+        anim.start();
+    }
+
+    private void loadCastAsync(TrailerItem item, int token) {
+        if (!config.showCast) return;
+        final int avatarPx = Math.round(26f * host.getHostContext().getResources().getDisplayMetrics().density);
+        executor.execute(() -> {
+            List<CastClient.CastMember> cast = CastClient.fetchCastWithPhotos(host.getHostContext(), item, avatarPx);
+            if (destroyed || cast.isEmpty()) {
+                for (CastClient.CastMember m : cast) m.recycle();
+                return;
+            }
+            mainHandler.post(() -> {
+                if (destroyed || token != loadToken.get() || currentItem != item) {
+                    for (CastClient.CastMember m : cast) m.recycle();
+                    return;
+                }
+                applyCastUi(cast);
+                Log.i(TAG, "Cast loaded for " + item.title + ": " + cast.size() + " artists");
+            });
+        });
     }
 
     private static void applyPillBlurIfSupported(View view, float radiusPx) {
@@ -706,11 +936,15 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         videoView.setAlpha(0f);
         releasePlayers();
 
-        applyMetadataUi(ready.item, ready.logoBitmap, ready.extraRatings);
+        applyMetadataUi(ready.item, ready.logoBitmap, ready.extraRatings, ready.castMembers);
         if (ready.extraRatings == null) {
             loadExtraRatingsAsync(ready.item, token);
         }
+        if ((ready.castMembers == null || ready.castMembers.isEmpty()) && config.showCast) {
+            loadCastAsync(ready.item, token);
+        }
         startPlayback(ready.stream, ready.videoDataSource, ready.audioDataSource, token);
+        schedulePrefetchNext();
     }
 
     private void playIndex(int idx) {
@@ -732,6 +966,14 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         videoView.animate().cancel();
         videoView.setAlpha(0f);
         releasePlayers();
+        currentIndex = idx;
+        synchronized (items) {
+            if (idx >= 0 && idx < items.size()) {
+                currentItem = items.get(idx);
+                applyMetadataUi(currentItem, null, null, null);
+            }
+        }
+        schedulePrefetchNext();
 
         executor.execute(() -> {
             PreparedTrailer prepared = prepareInBackground(idx, token, false);
@@ -750,14 +992,18 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 }
                 currentIndex = prepared.index;
                 currentItem = prepared.item;
-                applyMetadataUi(prepared.item, prepared.logoBitmap, prepared.extraRatings);
+                applyMetadataUi(prepared.item, prepared.logoBitmap, prepared.extraRatings, prepared.castMembers);
                 if (prepared.logoBitmap == null && config.showLogos && !prepared.item.logoUrl.isEmpty()) {
                     loadLogoAsync(prepared.item, token);
                 }
                 if (prepared.extraRatings == null) {
                     loadExtraRatingsAsync(prepared.item, token);
                 }
+                if ((prepared.castMembers == null || prepared.castMembers.isEmpty()) && config.showCast) {
+                    loadCastAsync(prepared.item, token);
+                }
                 startPlayback(prepared.stream, prepared.videoDataSource, prepared.audioDataSource, token);
+                schedulePrefetchNext();
             });
         });
     }
@@ -786,7 +1032,11 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
             YouTubeMediaDataSource vds = null;
             YouTubeMediaDataSource ads = null;
-            if (stream.hlsProxyUrl == null) {
+            if (stream.hlsProxyUrl != null) {
+                if (!isPrefetch) {
+                    LocalHlsProxy.warmUpAsync(stream.hlsProxyUrl);
+                }
+            } else {
                 if (stream.videoSize > 0) {
                     vds = new YouTubeMediaDataSource(stream.videoUrl, stream.userAgent, stream.videoSize);
                     if (!vds.prefetchFirstChunk(!isPrefetch)) {
@@ -806,16 +1056,40 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             }
 
             Bitmap logoBmp = null;
-            if (isPrefetch && config.showLogos && !item.logoUrl.isEmpty()) {
-                logoBmp = downloadLogoBitmap(item.logoUrl);
-            }
-
             RatingsClient.ExtraRatings extraRatings = null;
+            List<CastClient.CastMember> castMembers = null;
+
             if (isPrefetch) {
-                extraRatings = RatingsClient.fetch(host.getHostContext(), item);
+                final String hlsUrl = stream.hlsProxyUrl;
+                final java.util.concurrent.Future<Void> hlsFut = (hlsUrl != null)
+                        ? assetPool.submit(() -> {
+                            LocalHlsProxy.prefetchOpeningSegments(hlsUrl, 1600L);
+                            return null;
+                        })
+                        : null;
+                final java.util.concurrent.Future<Bitmap> logoFut = (config.showLogos && !item.logoUrl.isEmpty())
+                        ? assetPool.submit(() -> downloadLogoBitmap(item.logoUrl))
+                        : null;
+                final java.util.concurrent.Future<RatingsClient.ExtraRatings> rateFut =
+                        assetPool.submit(() -> RatingsClient.fetch(host.getHostContext(), item));
+                final int avatarPx = Math.round(24f * host.getHostContext().getResources().getDisplayMetrics().density);
+                final java.util.concurrent.Future<List<CastClient.CastMember>> castFut = config.showCast
+                        ? assetPool.submit(() -> CastClient.fetchCastWithPhotos(host.getHostContext(), item, avatarPx))
+                        : null;
+
+                if (hlsFut != null) {
+                    try { hlsFut.get(1800L, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+                }
+                if (logoFut != null) {
+                    try { logoBmp = logoFut.get(2200L, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+                }
+                try { extraRatings = rateFut.get(2200L, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+                if (castFut != null) {
+                    try { castMembers = castFut.get(2400L, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+                }
             }
 
-            return new PreparedTrailer(idx, item, stream, vds, ads, logoBmp, extraRatings);
+            return new PreparedTrailer(idx, item, stream, vds, ads, logoBmp, extraRatings, castMembers);
         }
         return null;
     }
@@ -883,14 +1157,18 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             size = items.size();
         }
         if (destroyed || size <= 1) return;
+        final int nextIdx;
+        final int pToken;
         synchronized (prefetchLock) {
-            if (prefetchedNext != null || prefetchInFlight) return;
+            if (prefetchedQueue.size() >= MAX_PREFETCH || prefetchInFlight) return;
             prefetchInFlight = true;
+            int base = (prefetchedTailIndex >= 0) ? prefetchedTailIndex : Math.max(0, currentIndex);
+            nextIdx = (base + 1) % size;
+            pToken = prefetchToken.incrementAndGet();
         }
-        final int pToken = prefetchToken.incrementAndGet();
-        final int nextIdx = (currentIndex + 1) % size;
 
-        executor.execute(() -> {
+        prefetchExecutor.execute(() -> {
+            boolean shouldChainAnother = false;
             try {
                 PreparedTrailer ready = prepareInBackground(nextIdx, pToken, true);
                 if (ready == null) return;
@@ -899,23 +1177,32 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                     return;
                 }
                 synchronized (prefetchLock) {
-                    if (prefetchedNext != null) {
-                        prefetchedNext.close();
+                    if (prefetchedQueue.size() >= MAX_PREFETCH) {
+                        ready.close();
+                        return;
                     }
-                    prefetchedNext = ready;
+                    prefetchedQueue.offer(ready);
+                    prefetchedTailIndex = ready.index;
+                    shouldChainAnother = prefetchedQueue.size() < MAX_PREFETCH;
                 }
                 String rtTag = "";
                 if (ready.extraRatings != null && ready.extraRatings.hasAny()) {
                     rtTag = " (+RT " + ready.extraRatings.rtCritics + "%/" + ready.extraRatings.rtAudience
                             + "% MC " + ready.extraRatings.metacritic + ")";
                 }
+                String castTag = (ready.castMembers != null && !ready.castMembers.isEmpty())
+                        ? (" (+cast " + ready.castMembers.size() + ")")
+                        : "";
                 Log.i(TAG, "Pre-loaded & buffered next trailer in RAM: " + ready.item.title
-                        + (ready.logoBitmap != null ? " (+logo)" : "") + rtTag);
+                        + (ready.logoBitmap != null ? " (+logo)" : "") + rtTag + castTag);
             } finally {
                 synchronized (prefetchLock) {
                     if (pToken == prefetchToken.get()) {
                         prefetchInFlight = false;
                     }
+                }
+                if (shouldChainAnother && !destroyed) {
+                    schedulePrefetchNext();
                 }
             }
         });
@@ -923,9 +1210,11 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
     private PreparedTrailer takePrefetched() {
         synchronized (prefetchLock) {
-            PreparedTrailer p = prefetchedNext;
-            prefetchedNext = null;
-            return p;
+            PreparedTrailer next = prefetchedQueue.poll();
+            if (prefetchedQueue.isEmpty()) {
+                prefetchedTailIndex = -1;
+            }
+            return next;
         }
     }
 
@@ -933,9 +1222,10 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         prefetchToken.incrementAndGet();
         synchronized (prefetchLock) {
             prefetchInFlight = false;
-            if (prefetchedNext != null) {
-                prefetchedNext.close();
-                prefetchedNext = null;
+            prefetchedTailIndex = -1;
+            while (!prefetchedQueue.isEmpty()) {
+                PreparedTrailer p = prefetchedQueue.poll();
+                if (p != null) p.close();
             }
         }
     }
@@ -1095,7 +1385,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                     return;
                 }
                 int duration = player.getDuration();
-                targetStartSeekMs = duration > 35000 ? 5000 : 0;
+                targetStartSeekMs = useHls ? 0 : (duration > 40000 ? 5000 : 0);
                 videoPrepared = true;
                 Log.i(TAG, "Video MediaPlayer prepared! duration=" + duration + "ms audioNeeded=" + audioNeeded);
                 maybeBeginSynchronizedStart(token, false);
@@ -1305,7 +1595,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
         if (audioNeeded && audioPlayer != null && !config.muted) {
             mainHandler.removeCallbacks(syncCheckRunnable);
-            mainHandler.postDelayed(syncCheckRunnable, 250L);
+            mainHandler.postDelayed(syncCheckRunnable, 400L);
         }
 
         if (config.clipDurationSec > 0) {
@@ -1325,15 +1615,15 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             if (vPos < 0 || aPos < 0) return;
             int driftMs = vPos - aPos;
 
-            if (Math.abs(driftMs) > 360) {
+            if (Math.abs(driftMs) > 500) {
                 setAudioSpeed(ap, 1.0f);
                 ap.seekTo(vPos);
                 Log.d(TAG, "A/V re-aligned jump drift=" + driftMs + "ms -> " + vPos + "ms");
-            } else if (driftMs > 55) {
-                setAudioSpeed(ap, 1.06f);
-            } else if (driftMs < -55) {
-                setAudioSpeed(ap, 0.94f);
-            } else if (Math.abs(driftMs) <= 30 && currentAudioSpeed != 1.0f) {
+            } else if (driftMs > 140) {
+                setAudioSpeed(ap, 1.035f);
+            } else if (driftMs < -140) {
+                setAudioSpeed(ap, 0.965f);
+            } else if (Math.abs(driftMs) <= 60 && currentAudioSpeed != 1.0f) {
                 setAudioSpeed(ap, 1.0f);
             }
         } catch (Exception ignored) {
@@ -1547,8 +1837,9 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         videoRevealed = true;
         Log.i(TAG, "Revealing pre-cropped video (zoom=" + letterboxZoom + ")");
         videoView.animate().cancel();
-        videoView.animate().alpha(1f).setDuration(320).start();
+        videoView.animate().alpha(1f).setDuration(460).start();
         playPendingRatingsIntro();
+        playPendingCastIntro();
     }
 
     private int detectLetterboxAndZoom(int token, boolean animateZoom) {
@@ -1796,6 +2087,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         destroyed = true;
         loadToken.incrementAndGet();
         cancelRatingAnimations();
+        cancelCastAnimations();
         clearPrefetched();
         mainHandler.removeCallbacksAndMessages(null);
         releasePlayers();
@@ -1809,6 +2101,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             videoSurface = null;
         }
         executor.shutdownNow();
+        prefetchExecutor.shutdownNow();
+        assetPool.shutdownNow();
     }
 
     @Override

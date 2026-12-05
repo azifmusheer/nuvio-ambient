@@ -25,6 +25,20 @@
         android:layout_gravity="top"
         android:background="@drawable/top_fade" />
 
+    <!-- Top-Left Compact Glass Cast Pills (6-7 Circular Headshots) -->
+    <LinearLayout
+        android:id="@+id/castContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginTop="26dp"
+        android:layout_marginStart="48dp"
+        android:layout_marginEnd="180dp"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:orientation="vertical"
+        android:visibility="gone" />
+
     <!-- Brief feedback pill for ▲ Audio toggle and ▼ Watch Later / Nuvio List save -->
     <TextView
         android:id="@+id/statusPill"

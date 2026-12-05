@@ -465,6 +465,18 @@ public class SettingsActivity extends Activity {
                         });
 
                 addToggleRow(
+                        R.drawable.ic_opt_image,
+                        "Show Cast & Artists",
+                        "Show compact circular cast headshots & character names during trailers",
+                        config.showCast,
+                        leftBackId,
+                        () -> {
+                            config.showCast = !config.showCast;
+                            config.save(this);
+                            return config.showCast;
+                        });
+
+                addToggleRow(
                         R.drawable.ic_opt_cloud,
                         "Live Animated Weather",
                         "Show animated weather icon & local condition beside date",
