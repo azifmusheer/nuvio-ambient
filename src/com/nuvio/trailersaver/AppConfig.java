@@ -100,7 +100,7 @@ public class AppConfig {
     public float weatherLat = Float.NaN;
     public float weatherLon = Float.NaN;
     public boolean useFahrenheit = false;
-    public int clipDurationSec = 60;
+    public int clipDurationSec = 0;
     public int idleMinutes = 3;
     public int minYear = 0;
     public List<TrailerItem> customMovies = new ArrayList<>();
@@ -127,7 +127,12 @@ public class AppConfig {
         cfg.weatherLat = sp.getFloat("weatherLat", Float.NaN);
         cfg.weatherLon = sp.getFloat("weatherLon", Float.NaN);
         cfg.useFahrenheit = sp.getBoolean("useFahrenheit", false);
-        cfg.clipDurationSec = sp.getInt("clipDurationSec", 60);
+        if (!sp.getBoolean("clipDurationFullDefaulted", false)) {
+            cfg.clipDurationSec = 0;
+            sp.edit().putBoolean("clipDurationFullDefaulted", true).putInt("clipDurationSec", 0).apply();
+        } else {
+            cfg.clipDurationSec = sp.getInt("clipDurationSec", 0);
+        }
         cfg.idleMinutes = sp.getInt("idleMinutes", 3);
         cfg.minYear = sp.getInt("minYear", 0);
 

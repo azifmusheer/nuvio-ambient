@@ -284,8 +284,8 @@ public class CastClient {
 
         Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
         ring.setStyle(Paint.Style.STROKE);
-        ring.setStrokeWidth(Math.max(1.5f, sizePx * 0.045f));
-        ring.setColor(isLead ? 0xCCF5C518 : 0x66FFFFFF);
+        ring.setStrokeWidth(Math.max(1.5f, sizePx * 0.04f));
+        ring.setColor(0x55FFFFFF);
         canvas.drawCircle(cx, cy, r - ring.getStrokeWidth() * 0.5f, ring);
         return out;
     }
@@ -303,8 +303,8 @@ public class CastClient {
 
         Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
         ring.setStyle(Paint.Style.STROKE);
-        ring.setStrokeWidth(Math.max(1.5f, sizePx * 0.045f));
-        ring.setColor(isLead ? 0xCCF5C518 : 0x55FFFFFF);
+        ring.setStrokeWidth(Math.max(1.5f, sizePx * 0.04f));
+        ring.setColor(0x55FFFFFF);
         canvas.drawCircle(cx, cy, r - ring.getStrokeWidth() * 0.5f, ring);
 
         String initials = "?";

@@ -7,7 +7,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
 import android.graphics.Shader;
+import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
@@ -21,15 +23,13 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
-import android.view.PixelCopy;
 import android.view.Surface;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextClock;
@@ -53,7 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
-public class TrailerPlayerController implements SurfaceHolder.Callback {
+public class TrailerPlayerController implements TextureView.SurfaceTextureListener {
     private static final String TAG = "NuvioTrailers";
     private static final long WEATHER_REFRESH_MS = 30L * 60L * 1000L;
 
@@ -115,8 +115,7 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
     private final AtomicInteger prefetchToken = new AtomicInteger(0);
 
     private ImageView logoImage;
-    private SurfaceView videoView;
-    private SurfaceHolder videoHolder;
+    private TextureView videoView;
     private View videoCurtain;
     private TextView titleText;
     private View imdbPill;
@@ -172,6 +171,7 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
     private boolean letterboxLocked = false;
     private boolean videoRevealed = false;
     private boolean probeStarted = false;
+    private boolean transitionPending = false;
     private ValueAnimator zoomAnimator;
 
     private static class RatingAnimTarget {
@@ -284,7 +284,10 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
         if (weatherIcon != null) weatherIcon.setVisibility(View.GONE);
         if (videoCurtain != null) videoCurtain.setAlpha(1f);
 
-        videoView.getHolder().addCallback(this);
+        videoView.setSurfaceTextureListener(this);
+        if (videoView.isAvailable()) {
+            videoSurface = new Surface(videoView.getSurfaceTexture());
+        }
 
         if (config.showWeather) {
             refreshWeatherAsync();
@@ -458,15 +461,32 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
     }
 
     public void playNext() {
-        if (destroyed || items.isEmpty()) return;
+        if (destroyed || items.isEmpty() || transitionPending) return;
+        if (videoCurtain != null && playbackStarted && videoRevealed && videoCurtain.getAlpha() < 0.8f) {
+            transitionPending = true;
+            videoCurtain.animate().cancel();
+            videoCurtain.animate()
+                    .alpha(1f)
+                    .setDuration(280L)
+                    .setInterpolator(new AccelerateInterpolator(1.3f))
+                    .withEndAction(() -> {
+                        transitionPending = false;
+                        if (!destroyed) performAdvanceNext();
+                    })
+                    .start();
+            return;
+        }
+        performAdvanceNext();
+    }
 
+    private void performAdvanceNext() {
+        if (destroyed || items.isEmpty()) return;
         PreparedTrailer ready = takePrefetched();
         if (ready != null) {
             currentIndex = ready.index;
             playPrepared(ready);
             return;
         }
-
         currentIndex = (currentIndex + 1) % items.size();
         playIndex(currentIndex);
     }
@@ -728,8 +748,8 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
 
         Context ctx = host.getHostContext();
         float density = ctx.getResources().getDisplayMetrics().density;
-        int maxRowWidthPx = Math.round(770f * density);
-        int pillGapPx = Math.round(7f * density);
+        int maxRowWidthPx = Math.round(880f * density);
+        int pillGapPx = Math.round(8f * density);
         int rowGapPx = Math.round(6f * density);
 
         LinearLayout currentRow = createCastRow(ctx);
@@ -788,29 +808,29 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setBackgroundResource(R.drawable.satin_pill_bg);
-        int padS = Math.round(4f * density);
-        int padV = Math.round(3f * density);
-        int padE = Math.round(11f * density);
+        int padS = Math.round(4.5f * density);
+        int padV = Math.round(3.5f * density);
+        int padE = Math.round(12f * density);
         pill.setPadding(padS, padV, padE, padV);
 
-        int avatarPx = Math.round(36f * density);
+        int avatarPx = Math.round(46f * density);
         ImageView avatar = new ImageView(ctx);
         avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (member.avatarBitmap != null && !member.avatarBitmap.isRecycled()) {
             avatar.setImageBitmap(member.avatarBitmap);
         }
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(avatarPx, avatarPx);
-        alp.setMarginEnd(Math.round(7f * density));
+        alp.setMarginEnd(Math.round(8f * density));
         pill.addView(avatar, alp);
 
         LinearLayout textCol = new LinearLayout(ctx);
         textCol.setOrientation(LinearLayout.VERTICAL);
 
-        int maxTextPx = Math.round(100f * density);
+        int maxTextPx = Math.round(102f * density);
         TextView nameTv = new TextView(ctx);
         nameTv.setText(member.name);
         nameTv.setTextColor(0xFFF8FAFC);
-        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         nameTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         nameTv.setSingleLine(true);
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -821,7 +841,7 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
             TextView roleTv = new TextView(ctx);
             roleTv.setText(member.character);
             roleTv.setTextColor(0xFFB4BFCE);
-            roleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+            roleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
             roleTv.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
             roleTv.setSingleLine(true);
             roleTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -876,7 +896,7 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
 
     private void loadCastAsync(TrailerItem item, int token) {
         if (!config.showCast) return;
-        final int avatarPx = Math.round(40f * host.getHostContext().getResources().getDisplayMetrics().density);
+        final int avatarPx = Math.round(52f * host.getHostContext().getResources().getDisplayMetrics().density);
         executor.execute(() -> {
             List<CastClient.CastMember> cast = CastClient.fetchCastWithPhotos(host.getHostContext(), item, avatarPx);
             if (destroyed || cast.isEmpty()) {
@@ -917,19 +937,7 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
 
     private void resetVideoSurfaceSize() {
         if (videoView == null) return;
-        videoView.setScaleX(1f);
-        videoView.setScaleY(1f);
-        ViewGroup.LayoutParams rawLp = videoView.getLayoutParams();
-        if (rawLp instanceof FrameLayout.LayoutParams) {
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
-            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT
-                    || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
-                lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
-                lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
-                lp.gravity = Gravity.CENTER;
-                videoView.setLayoutParams(lp);
-            }
-        }
+        videoView.setTransform(new Matrix());
     }
 
     private void playPrepared(PreparedTrailer ready) {
@@ -1086,7 +1094,7 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
                         : null;
                 final java.util.concurrent.Future<RatingsClient.ExtraRatings> rateFut =
                         assetPool.submit(() -> RatingsClient.fetch(host.getHostContext(), item));
-                final int avatarPx = Math.round(40f * host.getHostContext().getResources().getDisplayMetrics().density);
+                final int avatarPx = Math.round(52f * host.getHostContext().getResources().getDisplayMetrics().density);
                 final java.util.concurrent.Future<List<CastClient.CastMember>> castFut = config.showCast
                         ? assetPool.submit(() -> CastClient.fetchCastWithPhotos(host.getHostContext(), item, avatarPx))
                         : null;
@@ -1281,7 +1289,7 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
             YouTubeMediaDataSource videoDs,
             YouTubeMediaDataSource audioDs,
             int token) {
-        if (videoHolder == null || videoSurface == null || !videoSurface.isValid()) {
+        if (videoSurface == null || !videoSurface.isValid()) {
             mainHandler.postDelayed(() -> {
                 if (!destroyed && token == loadToken.get()) {
                     startPlayback(stream, videoDs, audioDs, token);
@@ -1315,8 +1323,7 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
             final MediaPlayer mp = new MediaPlayer();
             videoPlayer = mp;
             activeVideoSource = useHls ? null : videoDs;
-            mp.setDisplay(videoHolder);
-            mp.setScreenOnWhilePlaying(true);
+            mp.setSurface(videoSurface);
             mp.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
@@ -1802,43 +1809,44 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
             revealVideo(token);
             return;
         }
-        // Natively widescreen streams (no baked-in bars) are already center-cropped by onVideoSizeChanged
-        if (currentVideoWidth > 0 && currentVideoHeight > 0
-                && ((float) currentVideoWidth / currentVideoHeight) > 1.85f) {
-            letterboxLocked = true;
-            revealVideo(token);
-            return;
-        }
 
-        // Probe decoded frames while TextureView is still alpha=0f so black bars are cropped BEFORE reveal!
-        mainHandler.postDelayed(() -> probeLetterboxThenReveal(token, 0), 50);
+        // Probe decoded frames behind videoCurtain BEFORE reveal so horizontal + vertical black bars crop cleanly!
+        mainHandler.postDelayed(() -> probeLetterboxThenReveal(token, 0), 40);
     }
 
     private void probeLetterboxThenReveal(int token, int attempt) {
         if (destroyed || token != loadToken.get() || videoRevealed) return;
-        detectLetterboxAndZoomAsync(token, false, res -> {
-            if (destroyed || token != loadToken.get() || videoRevealed) return;
-            if (res == SCAN_CROPPED) {
-                Log.i(TAG, "Pre-cropped before reveal (attempt=" + attempt + ", zoom=" + letterboxZoom + ")");
-                revealVideo(token);
-                return;
+
+        int res = detectLetterboxAndZoom(token, false);
+        if (res == SCAN_CROPPED) {
+            Log.i(TAG, "Pre-cropped bars before reveal (attempt=" + attempt + ", zoom=" + letterboxZoom + ")");
+            revealVideo(token);
+            return;
+        }
+        if (res == SCAN_FULL_16_9 && attempt >= 1) {
+            revealVideo(token);
+            scheduleFollowUpBarChecks(token);
+            return;
+        }
+        if (attempt < 7) {
+            mainHandler.postDelayed(() -> probeLetterboxThenReveal(token, attempt + 1), 100);
+        } else {
+            revealVideo(token);
+            scheduleFollowUpBarChecks(token);
+        }
+    }
+
+    private void scheduleFollowUpBarChecks(int token) {
+        mainHandler.postDelayed(() -> {
+            if (!destroyed && token == loadToken.get() && !letterboxLocked) {
+                detectLetterboxAndZoom(token, true);
             }
-            if (res == SCAN_FULL_16_9) {
-                letterboxLocked = true;
-                revealVideo(token);
-                return;
+        }, 1600L);
+        mainHandler.postDelayed(() -> {
+            if (!destroyed && token == loadToken.get() && !letterboxLocked) {
+                detectLetterboxAndZoom(token, true);
             }
-            if (attempt < 5) {
-                mainHandler.postDelayed(() -> probeLetterboxThenReveal(token, attempt + 1), 110);
-            } else {
-                revealVideo(token);
-                mainHandler.postDelayed(() -> {
-                    if (!destroyed && token == loadToken.get() && !letterboxLocked) {
-                        detectLetterboxAndZoomAsync(token, true, null);
-                    }
-                }, 2000);
-            }
-        });
+        }, 3800L);
     }
 
     private void revealVideo(int token) {
@@ -1847,7 +1855,11 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
         Log.i(TAG, "Revealing pre-cropped video (zoom=" + letterboxZoom + ")");
         if (videoCurtain != null) {
             videoCurtain.animate().cancel();
-            videoCurtain.animate().alpha(0f).setDuration(460).start();
+            videoCurtain.animate()
+                    .alpha(0f)
+                    .setDuration(600L)
+                    .setInterpolator(new DecelerateInterpolator(1.6f))
+                    .start();
         }
         playPendingRatingsIntro();
         playPendingCastIntro();
@@ -1855,88 +1867,76 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
         mainHandler.postDelayed(delayedPrefetchRunnable, 2800L);
     }
 
-    private interface ScanCallback {
-        void onResult(int scanResult);
-    }
-
-    private void detectLetterboxAndZoomAsync(int token, boolean animateZoom, ScanCallback cb) {
-        if (!config.fillScreen || videoSurface == null || !videoSurface.isValid()
-                || videoView.getWidth() <= 0 || videoView.getHeight() <= 0) {
-            if (cb != null) cb.onResult(SCAN_FULL_16_9);
-            return;
-        }
+    private int detectLetterboxAndZoom(int token, boolean animateZoom) {
+        if (!config.fillScreen || !videoView.isAvailable()) return SCAN_FULL_16_9;
         final int w = 160;
         final int h = 90;
-        final Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Bitmap bmp = null;
         try {
-            PixelCopy.request(videoView, bmp, copyResult -> {
-                try {
-                    if (destroyed || token != loadToken.get() || copyResult != PixelCopy.SUCCESS) {
-                        if (cb != null) cb.onResult(SCAN_TOO_DARK);
-                        return;
-                    }
-                    int[] pixels = new int[w * h];
-                    bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+            bmp = videoView.getBitmap(w, h);
+            if (bmp == null) return SCAN_TOO_DARK;
 
-                    long centerLumaSum = 0;
-                    int centerCount = 0;
-                    for (int y = 28; y < 62; y += 2) {
-                        for (int x = 16; x < w - 16; x += 4) {
-                            centerLumaSum += pixelLuma(pixels[y * w + x]);
-                            centerCount++;
-                        }
-                    }
-                    if (centerCount == 0 || (centerLumaSum / centerCount) < 14) {
-                        if (cb != null) cb.onResult(SCAN_TOO_DARK);
-                        return;
-                    }
+            int[] pixels = new int[w * h];
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h);
 
-                    int topBars = 0;
-                    for (int y = 0; y < 22; y++) {
-                        if (isBlackBarRow(pixels, w, y)) topBars++;
-                        else break;
-                    }
-
-                    int bottomBars = 0;
-                    for (int y = h - 1; y >= h - 22; y--) {
-                        if (isBlackBarRow(pixels, w, y)) bottomBars++;
-                        else break;
-                    }
-
-                    if (topBars >= 2 && bottomBars >= 2) {
-                        int bars = Math.min(14, Math.max(topBars, bottomBars));
-                        if (bars >= 4) {
-                            float visibleRatio = (h - 2f * (bars + 1f)) / (float) h;
-                            if (visibleRatio > 0.55f && visibleRatio < 0.96f) {
-                                final float targetZoom = Math.min(1.45f, 1.0f / visibleRatio);
-                                letterboxLocked = true;
-                                Log.i(TAG, "Letterbox cropped: top=" + topBars + " bottom=" + bottomBars + " -> zoom=" + targetZoom);
-                                if (animateZoom) {
-                                    animateLetterboxZoom(token, letterboxZoom, targetZoom);
-                                } else {
-                                    letterboxZoom = targetZoom;
-                                    applyCenterCropTransform(currentVideoWidth, currentVideoHeight, letterboxZoom);
-                                }
-                                if (cb != null) cb.onResult(SCAN_CROPPED);
-                                return;
-                            }
-                        }
-                    }
-                    if (cb != null) cb.onResult(SCAN_FULL_16_9);
-                } finally {
-                    bmp.recycle();
+            long centerLumaSum = 0;
+            int centerCount = 0;
+            for (int y = 24; y < 66; y += 2) {
+                for (int x = 30; x < w - 30; x += 3) {
+                    centerLumaSum += pixelLuma(pixels[y * w + x]);
+                    centerCount++;
                 }
-            }, mainHandler);
-        } catch (Exception e) {
-            bmp.recycle();
-            if (cb != null) cb.onResult(SCAN_FULL_16_9);
+            }
+            if (centerCount == 0 || (centerLumaSum / centerCount) < 12) {
+                return SCAN_TOO_DARK;
+            }
+
+            int topBars = scanHorizontalBars(pixels, w, h, true);
+            int bottomBars = scanHorizontalBars(pixels, w, h, false);
+            int leftBars = scanVerticalBars(pixels, w, h, true);
+            int rightBars = scanVerticalBars(pixels, w, h, false);
+
+            float zoomH = 1.0f;
+            int maxRowBar = Math.max(topBars, bottomBars);
+            if (maxRowBar >= 2) {
+                int effBar = Math.min(28, maxRowBar + 2);
+                float visH = Math.max(24f, h - 2f * effBar);
+                zoomH = h / visH;
+            }
+
+            float zoomV = 1.0f;
+            int maxColBar = Math.max(leftBars, rightBars);
+            if (maxColBar >= 2) {
+                int effCol = Math.min(48, maxColBar + 2);
+                float visW = Math.max(40f, w - 2f * effCol);
+                zoomV = w / visW;
+            }
+
+            float targetZoom = Math.min(1.90f, Math.max(zoomH, zoomV));
+            if (targetZoom > 1.03f && targetZoom > letterboxZoom + 0.03f) {
+                letterboxLocked = true;
+                Log.i(TAG, "Strict bar crop: H=(" + topBars + "," + bottomBars + ") V=("
+                        + leftBars + "," + rightBars + ") -> zoom=" + targetZoom);
+                if (animateZoom) {
+                    animateLetterboxZoom(token, letterboxZoom, targetZoom);
+                } else {
+                    letterboxZoom = targetZoom;
+                    applyCenterCropTransform(currentVideoWidth, currentVideoHeight, letterboxZoom);
+                }
+                return SCAN_CROPPED;
+            }
+            return SCAN_FULL_16_9;
+        } catch (Exception ignored) {
+            return SCAN_TOO_DARK;
+        } finally {
+            if (bmp != null) bmp.recycle();
         }
     }
 
     private void animateLetterboxZoom(int token, float fromZoom, float toZoom) {
         if (zoomAnimator != null) zoomAnimator.cancel();
         zoomAnimator = ValueAnimator.ofFloat(fromZoom, toZoom);
-        zoomAnimator.setDuration(260);
+        zoomAnimator.setDuration(260L);
         zoomAnimator.addUpdateListener(anim -> {
             if (destroyed || token != loadToken.get()) {
                 anim.cancel();
@@ -1948,18 +1948,63 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
         zoomAnimator.start();
     }
 
+    private static int scanHorizontalBars(int[] pixels, int w, int h, boolean fromTop) {
+        int bars = 0;
+        int misses = 0;
+        for (int step = 0; step < 30; step++) {
+            int y = fromTop ? step : (h - 1 - step);
+            if (isBlackBarRow(pixels, w, y)) {
+                bars = step + 1;
+                misses = 0;
+            } else {
+                misses++;
+                if (misses >= 2) break;
+            }
+        }
+        return bars;
+    }
+
+    private static int scanVerticalBars(int[] pixels, int w, int h, boolean fromLeft) {
+        int bars = 0;
+        int misses = 0;
+        for (int step = 0; step < 48; step++) {
+            int x = fromLeft ? step : (w - 1 - step);
+            if (isBlackBarCol(pixels, w, h, x)) {
+                bars = step + 1;
+                misses = 0;
+            } else {
+                misses++;
+                if (misses >= 2) break;
+            }
+        }
+        return bars;
+    }
+
     private static boolean isBlackBarRow(int[] pixels, int w, int y) {
         int darkCount = 0;
         int total = 0;
         long lumaSum = 0;
         int rowOff = y * w;
-        for (int x = 8; x < w - 8; x += 2) {
+        for (int x = 12; x < w - 12; x += 2) {
             int luma = pixelLuma(pixels[rowOff + x]);
             lumaSum += luma;
-            if (luma <= 18) darkCount++;
+            if (luma <= 24) darkCount++;
             total++;
         }
-        return total > 0 && (lumaSum / total) <= 12 && (darkCount * 100 / total) >= 92;
+        return total > 0 && (lumaSum / total) <= 16 && (darkCount * 100 / total) >= 86;
+    }
+
+    private static boolean isBlackBarCol(int[] pixels, int w, int h, int x) {
+        int darkCount = 0;
+        int total = 0;
+        long lumaSum = 0;
+        for (int y = 10; y < h - 10; y += 2) {
+            int luma = pixelLuma(pixels[y * w + x]);
+            lumaSum += luma;
+            if (luma <= 24) darkCount++;
+            total++;
+        }
+        return total > 0 && (lumaSum / total) <= 16 && (darkCount * 100 / total) >= 86;
     }
 
     private static int pixelLuma(int color) {
@@ -1970,12 +2015,8 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
     }
 
     private void applyCenterCropTransform(int videoWidth, int videoHeight, float extraZoom) {
-        View parent = (videoView != null && videoView.getParent() instanceof View)
-                ? (View) videoView.getParent()
-                : videoView;
-        if (parent == null) return;
-        int viewWidth = parent.getWidth();
-        int viewHeight = parent.getHeight();
+        int viewWidth = videoView.getWidth();
+        int viewHeight = videoView.getHeight();
         if (viewWidth <= 0 || viewHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return;
 
         float viewRatio = (float) viewWidth / viewHeight;
@@ -1999,21 +2040,9 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
             }
         }
 
-        int targetW = Math.round(viewWidth * scaleX);
-        int targetH = Math.round(viewHeight * scaleY);
-        ViewGroup.LayoutParams rawLp = videoView.getLayoutParams();
-        if (rawLp instanceof FrameLayout.LayoutParams) {
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
-            if (lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
-                lp.width = targetW;
-                lp.height = targetH;
-                lp.gravity = Gravity.CENTER;
-                videoView.setLayoutParams(lp);
-            }
-        } else {
-            videoView.setScaleX(scaleX);
-            videoView.setScaleY(scaleY);
-        }
+        Matrix matrix = new Matrix();
+        matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f);
+        videoView.setTransform(matrix);
     }
 
     public boolean handleKeyEvent(KeyEvent event) {
@@ -2142,33 +2171,37 @@ public class TrailerPlayerController implements SurfaceHolder.Callback {
             activeLogoBitmap = null;
         }
         if (videoSurface != null) {
+            try { videoSurface.release(); } catch (Exception ignored) {}
             videoSurface = null;
         }
-        videoHolder = null;
         executor.shutdownNow();
         prefetchExecutor.shutdownNow();
         assetPool.shutdownNow();
     }
 
     @Override
-    public void surfaceCreated(SurfaceHolder holder) {
-        videoHolder = holder;
-        videoSurface = holder.getSurface();
+    public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+        videoSurface = new Surface(surface);
     }
 
     @Override
-    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        videoHolder = holder;
-        videoSurface = holder.getSurface();
+    public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
         if (currentVideoWidth > 0 && currentVideoHeight > 0) {
             applyCenterCropTransform(currentVideoWidth, currentVideoHeight, letterboxZoom);
         }
     }
 
     @Override
-    public void surfaceDestroyed(SurfaceHolder holder) {
+    public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
         releasePlayers();
-        videoHolder = null;
-        videoSurface = null;
+        if (videoSurface != null) {
+            try { videoSurface.release(); } catch (Exception ignored) {}
+            videoSurface = null;
+        }
+        return true;
+    }
+
+    @Override
+    public void onSurfaceTextureUpdated(SurfaceTexture surface) {
     }
 }
