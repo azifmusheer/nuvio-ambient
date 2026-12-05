@@ -25,6 +25,25 @@
         android:layout_gravity="top"
         android:background="@drawable/top_fade" />
 
+    <!-- Brief feedback pill for ▲ Audio toggle and ▼ Watch Later / Nuvio List save -->
+    <TextView
+        android:id="@+id/statusPill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="28dp"
+        android:layout_marginEnd="48dp"
+        android:background="@drawable/satin_pill_bg"
+        android:fontFamily="sans-serif-medium"
+        android:paddingStart="16dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="8dp"
+        android:text=""
+        android:textColor="#F8FAFC"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
     <View
         android:layout_width="match_parent"
         android:layout_height="280dp"
@@ -205,8 +224,8 @@
                 android:shadowDx="0"
                 android:shadowDy="1"
                 android:shadowRadius="4"
-                android:text="OK to open in Nuvio  •  ▶ Next"
-                android:textColor="#78FFFFFF"
+                android:text="OK Open in Nuvio  •  ▲ Sound  •  ▼ Save to List  •  ▶ Next"
+                android:textColor="#88FFFFFF"
                 android:textSize="12sp" />
         </LinearLayout>
 

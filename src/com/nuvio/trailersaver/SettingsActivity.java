@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.TypedValue;
@@ -39,8 +40,9 @@ public class SettingsActivity extends Activity {
     private static final int TAB_CONTENT = 1;
     private static final int TAB_DISPLAY = 2;
     private static final int TAB_AUDIO = 3;
+    private static final int TAB_WATCH_LATER = 4;
 
-    private static final int[] TAB_IDS = { 1001, 1002, 1003, 1004 };
+    private static final int[] TAB_IDS = { 1001, 1002, 1003, 1004, 1005 };
     private static final int FIRST_ROW_ID = 2001;
 
     private AppConfig config;
@@ -51,6 +53,7 @@ public class SettingsActivity extends Activity {
     private TextView statusLabel;
     private TextView sectionTitle;
     private TextView sectionSubtitle;
+    private ScrollView rightScroll;
     private LinearLayout rowsContainer;
 
     @Override
@@ -142,6 +145,7 @@ public class SettingsActivity extends Activity {
         addNavTab(navGroup, TAB_CONTENT, R.drawable.ic_nav_film, "Content");
         addNavTab(navGroup, TAB_DISPLAY, R.drawable.ic_nav_display, "Display");
         addNavTab(navGroup, TAB_AUDIO, R.drawable.ic_nav_sound, "Audio");
+        addNavTab(navGroup, TAB_WATCH_LATER, R.drawable.ic_opt_check, "Watch Later");
         sidebar.addView(navGroup, navGroupLp);
 
         // Sidebar Bottom: Preview Ambient CTA + Remote Hint
@@ -209,14 +213,14 @@ public class SettingsActivity extends Activity {
         secSubLp.bottomMargin = dp(24);
         rightPane.addView(sectionSubtitle, secSubLp);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
+        rightScroll = new ScrollView(this);
+        rightScroll.setVerticalScrollBarEnabled(false);
         rowsContainer = new LinearLayout(this);
         rowsContainer.setOrientation(LinearLayout.VERTICAL);
         rowsContainer.setPadding(dp(2), dp(2), dp(2), dp(12));
-        scroll.addView(rowsContainer, new ViewGroup.LayoutParams(
+        rightScroll.addView(rowsContainer, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        rightPane.addView(scroll, new LinearLayout.LayoutParams(
+        rightPane.addView(rightScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
@@ -228,8 +232,19 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        config = AppConfig.load(this);
         updateSidebarStatus();
-        renderActiveTab(false);
+        View cur = getCurrentFocus();
+        boolean focusInRows = false;
+        if (cur != null) {
+            for (int i = 0; i < rowsContainer.getChildCount(); i++) {
+                if (rowsContainer.getChildAt(i) == cur) {
+                    focusInRows = true;
+                    break;
+                }
+            }
+        }
+        renderActiveTab(focusInRows);
     }
 
     private void addNavTab(LinearLayout parent, final int tabIndex, int iconRes, String label) {
@@ -291,6 +306,7 @@ public class SettingsActivity extends Activity {
 
     private void renderActiveTab(boolean restoreFocusIndex) {
         int focusedIdx = -1;
+        final int savedScrollY = rightScroll != null ? rightScroll.getScrollY() : 0;
         if (restoreFocusIndex) {
             View cur = getCurrentFocus();
             for (int i = 0; i < rowsContainer.getChildCount(); i++) {
@@ -317,7 +333,7 @@ public class SettingsActivity extends Activity {
                         isDefault ? "✓ Active" : "Set Default",
                         isDefault,
                         leftBackId,
-                        this::activateOrOpenDreamSettings);
+                        pill -> activateOrOpenDreamSettings());
 
                 addPillRow(
                         R.drawable.ic_nav_tv,
@@ -326,7 +342,7 @@ public class SettingsActivity extends Activity {
                         "Guide",
                         false,
                         leftBackId,
-                        this::showGoogleTvGuide);
+                        pill -> showGoogleTvGuide());
 
                 addPillRow(
                         R.drawable.ic_opt_remote,
@@ -335,7 +351,7 @@ public class SettingsActivity extends Activity {
                         config.getOkActionLabel(),
                         false,
                         leftBackId,
-                        () -> {
+                        pill -> {
                             int idx = 0;
                             for (int i = 0; i < AppConfig.OK_ACTIONS.length; i++) {
                                 if (AppConfig.OK_ACTIONS[i].equals(config.okAction)) { idx = i; break; }
@@ -343,7 +359,7 @@ public class SettingsActivity extends Activity {
                             config.okAction = AppConfig.OK_ACTIONS[(idx + 1) % AppConfig.OK_ACTIONS.length];
                             config.openInNuvioOnOk = AppConfig.OK_ACTION_NUVIO.equals(config.okAction);
                             config.save(this);
-                            renderActiveTab(true);
+                            pill.setText(config.getOkActionLabel());
                         });
                 break;
 
@@ -358,14 +374,14 @@ public class SettingsActivity extends Activity {
                         config.getFeedLabel(),
                         false,
                         leftBackId,
-                        () -> {
+                        pill -> {
                             int idx = 0;
                             for (int i = 0; i < AppConfig.FEEDS.length; i++) {
                                 if (AppConfig.FEEDS[i].equals(config.feed)) { idx = i; break; }
                             }
                             config.feed = AppConfig.FEEDS[(idx + 1) % AppConfig.FEEDS.length];
                             config.save(this);
-                            renderActiveTab(true);
+                            pill.setText(config.getFeedLabel());
                         });
 
                 addPillRow(
@@ -375,14 +391,14 @@ public class SettingsActivity extends Activity {
                         config.genre,
                         false,
                         leftBackId,
-                        () -> {
+                        pill -> {
                             int idx = 0;
                             for (int i = 0; i < AppConfig.GENRES.length; i++) {
                                 if (AppConfig.GENRES[i].equalsIgnoreCase(config.genre)) { idx = i; break; }
                             }
                             config.genre = AppConfig.GENRES[(idx + 1) % AppConfig.GENRES.length];
                             config.save(this);
-                            renderActiveTab(true);
+                            pill.setText(config.genre);
                         });
 
                 addPillRow(
@@ -392,14 +408,14 @@ public class SettingsActivity extends Activity {
                         config.getClipDurationLabel(),
                         false,
                         leftBackId,
-                        () -> {
+                        pill -> {
                             int idx = 0;
                             for (int i = 0; i < AppConfig.CLIP_DURATIONS.length; i++) {
                                 if (AppConfig.CLIP_DURATIONS[i] == config.clipDurationSec) { idx = i; break; }
                             }
                             config.clipDurationSec = AppConfig.CLIP_DURATIONS[(idx + 1) % AppConfig.CLIP_DURATIONS.length];
                             config.save(this);
-                            renderActiveTab(true);
+                            pill.setText(config.getClipDurationLabel());
                         });
 
                 int seen = WatchedHistory.getSeenCount(this);
@@ -410,10 +426,10 @@ public class SettingsActivity extends Activity {
                         seen + " seen  •  Reset",
                         false,
                         leftBackId,
-                        () -> {
+                        pill -> {
                             WatchedHistory.clear(this);
                             Toast.makeText(this, "Watched trailer history reset", Toast.LENGTH_SHORT).show();
-                            renderActiveTab(true);
+                            pill.setText("0 seen  •  Reset");
                         });
                 break;
 
@@ -430,7 +446,7 @@ public class SettingsActivity extends Activity {
                         () -> {
                             config.fillScreen = !config.fillScreen;
                             config.save(this);
-                            renderActiveTab(true);
+                            return config.fillScreen;
                         });
 
                 addToggleRow(
@@ -442,7 +458,7 @@ public class SettingsActivity extends Activity {
                         () -> {
                             config.showLogos = !config.showLogos;
                             config.save(this);
-                            renderActiveTab(true);
+                            return config.showLogos;
                         });
 
                 addToggleRow(
@@ -454,7 +470,7 @@ public class SettingsActivity extends Activity {
                         () -> {
                             config.showWeather = !config.showWeather;
                             config.save(this);
-                            renderActiveTab(true);
+                            return config.showWeather;
                         });
 
                 addPillRow(
@@ -464,10 +480,10 @@ public class SettingsActivity extends Activity {
                         config.useFahrenheit ? "Fahrenheit (°F)" : "Celsius (°C)",
                         false,
                         leftBackId,
-                        () -> {
+                        pill -> {
                             config.useFahrenheit = !config.useFahrenheit;
                             config.save(this);
-                            renderActiveTab(true);
+                            pill.setText(config.useFahrenheit ? "Fahrenheit (°F)" : "Celsius (°C)");
                         });
 
                 addPillRow(
@@ -477,10 +493,10 @@ public class SettingsActivity extends Activity {
                         config.use24Hour ? "24-hour" : "12-hour",
                         false,
                         leftBackId,
-                        () -> {
+                        pill -> {
                             config.use24Hour = !config.use24Hour;
                             config.save(this);
-                            renderActiveTab(true);
+                            pill.setText(config.use24Hour ? "24-hour" : "12-hour");
                         });
 
                 addSliderRow(
@@ -494,7 +510,7 @@ public class SettingsActivity extends Activity {
                         newIdx -> {
                             config.clockSizeSp = AppConfig.CLOCK_SIZES[newIdx];
                             config.save(this);
-                            renderActiveTab(true);
+                            return config.getClockSizeLabel();
                         });
 
                 addSliderRow(
@@ -508,25 +524,71 @@ public class SettingsActivity extends Activity {
                         newIdx -> {
                             config.clockWeight = newIdx;
                             config.save(this);
-                            renderActiveTab(true);
+                            return config.getClockWeightLabel();
                         });
                 break;
 
             case TAB_AUDIO:
                 sectionTitle.setText("Audio");
-                sectionSubtitle.setText("Control sound during ambient trailer playback");
+                sectionSubtitle.setText("Sound during playback (press ▲ Up while watching trailers to toggle live)");
 
                 addToggleRow(
                         R.drawable.ic_nav_sound,
                         "Mute Trailers",
-                        "Keep ambient mode silent while idle (recommended)",
+                        "Keep ambient mode silent by default (recommended)",
                         config.muted,
                         leftBackId,
                         () -> {
                             config.muted = !config.muted;
                             config.save(this);
-                            renderActiveTab(true);
+                            return config.muted;
                         });
+                break;
+
+            case TAB_WATCH_LATER:
+                sectionTitle.setText("Watch Later");
+                sectionSubtitle.setText("Saved with ▼ Down during trailers (also synced to Nuvio List)");
+
+                List<TrailerItem> saved = WatchLaterStore.load(this);
+                if (saved.isEmpty()) {
+                    addPillRow(
+                            R.drawable.ic_opt_check,
+                            "No Saved Titles Yet",
+                            "Press ▼ Down while watching any trailer in Nuvio Ambient to save it here & to your Nuvio List",
+                            "Empty",
+                            false,
+                            leftBackId,
+                            pill -> {});
+                } else {
+                    addPillRow(
+                            R.drawable.ic_opt_repeat,
+                            "Clear Watch Later List",
+                            saved.size() + " saved title(s) — press OK to clear local list",
+                            "Clear All",
+                            false,
+                            leftBackId,
+                            pill -> {
+                                WatchLaterStore.clear(this);
+                                Toast.makeText(this, "Watch Later list cleared", Toast.LENGTH_SHORT).show();
+                                renderActiveTab(true);
+                            });
+                    for (int i = 0; i < saved.size(); i++) {
+                        final TrailerItem item = saved.get(i);
+                        String meta = item.getSubtitle();
+                        if (!item.imdbRating.isEmpty()) {
+                            meta = meta.isEmpty() ? ("IMDb " + item.imdbRating) : ("IMDb " + item.imdbRating + "  •  " + meta);
+                        }
+                        if (meta.isEmpty()) meta = item.type;
+                        addPillRow(
+                                R.drawable.ic_opt_play,
+                                item.title,
+                                meta,
+                                "Open in Nuvio",
+                                false,
+                                leftBackId,
+                                pill -> openSavedItem(item));
+                    }
+                }
                 break;
         }
 
@@ -534,7 +596,15 @@ public class SettingsActivity extends Activity {
             rowsContainer.getChildAt(0).setId(FIRST_ROW_ID);
         }
         if (restoreFocusIndex && focusedIdx >= 0 && focusedIdx < rowsContainer.getChildCount()) {
-            rowsContainer.getChildAt(focusedIdx).requestFocus();
+            final View target = rowsContainer.getChildAt(focusedIdx);
+            if (rightScroll != null) {
+                rightScroll.post(() -> {
+                    rightScroll.scrollTo(0, savedScrollY);
+                    target.requestFocus();
+                });
+            } else {
+                target.requestFocus();
+            }
         }
     }
 
@@ -591,6 +661,18 @@ public class SettingsActivity extends Activity {
         return card;
     }
 
+    private interface PillClick {
+        void onClick(TextView pill);
+    }
+
+    private interface BooleanSupplier {
+        boolean toggle();
+    }
+
+    private interface SliderChange {
+        String onChange(int newStep);
+    }
+
     private void addPillRow(
             int iconRes,
             String title,
@@ -598,10 +680,10 @@ public class SettingsActivity extends Activity {
             String value,
             boolean isGreenActive,
             int leftBackId,
-            Runnable onClick) {
-        LinearLayout card = createBaseCard(iconRes, title, subtitle, leftBackId, onClick);
+            final PillClick onClick) {
+        final TextView pill = new TextView(this);
+        LinearLayout card = createBaseCard(iconRes, title, subtitle, leftBackId, () -> onClick.onClick(pill));
 
-        TextView pill = new TextView(this);
         pill.setText(value);
         pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         pill.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -620,75 +702,54 @@ public class SettingsActivity extends Activity {
             int iconRes,
             String title,
             String subtitle,
-            boolean checked,
+            boolean initialChecked,
             int leftBackId,
-            Runnable onClick) {
-        LinearLayout card = createBaseCard(iconRes, title, subtitle, leftBackId, onClick);
-
-        FrameLayout track = new FrameLayout(this);
-        GradientDrawable trackBg = new GradientDrawable();
+            final BooleanSupplier onToggle) {
+        final FrameLayout track = new FrameLayout(this);
+        final GradientDrawable trackBg = new GradientDrawable();
         trackBg.setCornerRadius(dp(99));
-        trackBg.setColor(checked ? Color.parseColor("#3B82F6") : Color.parseColor("#2EFFFFFF"));
+        trackBg.setColor(initialChecked ? Color.parseColor("#3B82F6") : Color.parseColor("#2EFFFFFF"));
         track.setBackground(trackBg);
 
-        View thumb = new View(this);
+        final View thumb = new View(this);
         GradientDrawable thumbBg = new GradientDrawable();
         thumbBg.setShape(GradientDrawable.OVAL);
         thumbBg.setColor(Color.WHITE);
         thumb.setBackground(thumbBg);
 
-        FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(
-                dp(18), dp(18), Gravity.CENTER_VERTICAL | (checked ? Gravity.END : Gravity.START));
+        final FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(
+                dp(18), dp(18), Gravity.CENTER_VERTICAL | (initialChecked ? Gravity.END : Gravity.START));
         thumbLp.setMarginStart(dp(3));
         thumbLp.setMarginEnd(dp(3));
         track.addView(thumb, thumbLp);
 
-        card.addView(track, new LinearLayout.LayoutParams(dp(44), dp(24)));
-    }
+        LinearLayout card = createBaseCard(iconRes, title, subtitle, leftBackId, () -> {
+            boolean nowChecked = onToggle.toggle();
+            trackBg.setColor(nowChecked ? Color.parseColor("#3B82F6") : Color.parseColor("#2EFFFFFF"));
+            thumbLp.gravity = Gravity.CENTER_VERTICAL | (nowChecked ? Gravity.END : Gravity.START);
+            thumb.setLayoutParams(thumbLp);
+        });
 
-    private interface IntConsumer {
-        void accept(int value);
+        card.addView(track, new LinearLayout.LayoutParams(dp(44), dp(24)));
     }
 
     private void addSliderRow(
             int iconRes,
             String title,
             String subtitle,
-            final int currentStep,
+            final int initialStep,
             final int maxStep,
-            String valueLabel,
+            String initialLabel,
             int leftBackId,
-            final IntConsumer onChange) {
-        LinearLayout card = createBaseCard(iconRes, title, subtitle, leftBackId, () -> {
-            int next = (currentStep + 1) % (maxStep + 1);
-            onChange.accept(next);
-        });
-
-        card.setOnKeyListener((v, keyCode, event) -> {
-            if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                if (currentStep < maxStep) {
-                    onChange.accept(currentStep + 1);
-                }
-                return true;
-            }
-            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                if (currentStep > 0) {
-                    onChange.accept(currentStep - 1);
-                    return true;
-                }
-                // At minimum step, allow Left D-pad to return smoothly to the sidebar
-                return false;
-            }
-            return false;
-        });
+            final SliderChange onChange) {
+        final int[] stepHolder = { initialStep };
 
         LinearLayout sliderCol = new LinearLayout(this);
         sliderCol.setOrientation(LinearLayout.VERTICAL);
         sliderCol.setGravity(Gravity.END);
 
-        TextView lbl = new TextView(this);
-        lbl.setText(valueLabel);
+        final TextView lbl = new TextView(this);
+        lbl.setText(initialLabel);
         lbl.setTextColor(Color.parseColor("#E2E8F0"));
         lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         lbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -703,38 +764,97 @@ public class SettingsActivity extends Activity {
 
         FrameLayout sliderBox = new FrameLayout(this);
 
-        // Background track
         View bgBar = new View(this);
         GradientDrawable bgDraw = new GradientDrawable();
         bgDraw.setCornerRadius(dp(99));
         bgDraw.setColor(Color.parseColor("#2BFFFFFF"));
         bgBar.setBackground(bgDraw);
-        FrameLayout.LayoutParams bgLp = new FrameLayout.LayoutParams(trackWidth, barHeight, Gravity.CENTER_VERTICAL);
-        sliderBox.addView(bgBar, bgLp);
+        sliderBox.addView(bgBar, new FrameLayout.LayoutParams(trackWidth, barHeight, Gravity.CENTER_VERTICAL));
 
-        // Filled active track
-        float frac = maxStep > 0 ? ((float) currentStep / (float) maxStep) : 0f;
-        int fillW = Math.max(dp(6), Math.round(frac * (trackWidth - thumbSize)) + (thumbSize / 2));
-        View fillBar = new View(this);
+        float initFrac = maxStep > 0 ? ((float) initialStep / (float) maxStep) : 0f;
+        int initFillW = Math.max(dp(6), Math.round(initFrac * (trackWidth - thumbSize)) + (thumbSize / 2));
+        final View fillBar = new View(this);
         GradientDrawable fillDraw = new GradientDrawable();
         fillDraw.setCornerRadius(dp(99));
         fillDraw.setColor(Color.parseColor("#3B82F6"));
         fillBar.setBackground(fillDraw);
-        FrameLayout.LayoutParams fillLp = new FrameLayout.LayoutParams(fillW, barHeight, Gravity.CENTER_VERTICAL | Gravity.START);
+        final FrameLayout.LayoutParams fillLp = new FrameLayout.LayoutParams(
+                initFillW, barHeight, Gravity.CENTER_VERTICAL | Gravity.START);
         sliderBox.addView(fillBar, fillLp);
 
-        // Crisp white circular thumb
-        View thumb = new View(this);
+        final View thumb = new View(this);
         GradientDrawable thumbDraw = new GradientDrawable();
         thumbDraw.setShape(GradientDrawable.OVAL);
         thumbDraw.setColor(Color.WHITE);
         thumb.setBackground(thumbDraw);
-        FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(thumbSize, thumbSize, Gravity.CENTER_VERTICAL | Gravity.START);
-        thumbLp.setMarginStart(Math.round(frac * (trackWidth - thumbSize)));
+        final FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(
+                thumbSize, thumbSize, Gravity.CENTER_VERTICAL | Gravity.START);
+        thumbLp.setMarginStart(Math.round(initFrac * (trackWidth - thumbSize)));
         sliderBox.addView(thumb, thumbLp);
 
         sliderCol.addView(sliderBox, new LinearLayout.LayoutParams(trackWidth, dp(18)));
+
+        final SliderChange applyStep = next -> {
+            stepHolder[0] = next;
+            String newLabel = onChange.onChange(next);
+            lbl.setText(newLabel);
+            float frac = maxStep > 0 ? ((float) next / (float) maxStep) : 0f;
+            fillLp.width = Math.max(dp(6), Math.round(frac * (trackWidth - thumbSize)) + (thumbSize / 2));
+            fillBar.setLayoutParams(fillLp);
+            thumbLp.setMarginStart(Math.round(frac * (trackWidth - thumbSize)));
+            thumb.setLayoutParams(thumbLp);
+            return newLabel;
+        };
+
+        LinearLayout card = createBaseCard(iconRes, title, subtitle, leftBackId, () -> {
+            int next = (stepHolder[0] + 1) % (maxStep + 1);
+            applyStep.onChange(next);
+        });
+
+        card.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (stepHolder[0] < maxStep) {
+                    applyStep.onChange(stepHolder[0] + 1);
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                if (stepHolder[0] > 0) {
+                    applyStep.onChange(stepHolder[0] - 1);
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        });
+
         card.addView(sliderCol);
+    }
+
+    private void openSavedItem(TrailerItem item) {
+        if (!item.id.isEmpty()) {
+            Uri uri = Uri.parse("nuvio://detail/" + item.type + "/" + item.id);
+            String[] pkgs = { "com.nuvio.tv.core", "com.nuvio.tv.launcher", "com.nuvio.tv", null };
+            for (String pkg : pkgs) {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (pkg != null) intent.setPackage(pkg);
+                    startActivity(intent);
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (!item.youtubeId.isEmpty()) {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=" + item.youtubeId));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void updateSidebarStatus() {

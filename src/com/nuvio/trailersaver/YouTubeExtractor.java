@@ -9,13 +9,40 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+/**
+ * Resolves playable MP4 (H.264 + AAC) trailer streams directly from YouTube InnerTube.
+ *
+ * Client order:
+ * 1. VISIONOS (with cached watch-page apiKey + visitorData): bypasses YouTube's 1 MB IOS/ANDROID
+ *    byte-range 403 cap on audio & video segments, giving clean adaptive MP4 audio + video.
+ * 2. ANDROID (20.10.35): reliable fallback, also includes muxed formats when adaptive fails.
+ * 3. IOS (20.10.4): final fallback if needed.
+ */
 public class YouTubeExtractor {
     private static final String TAG = "NuvioTrailers";
-    private static final String PLAYER_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
-    public static final String IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+    private static final String WATCH_UA =
+            "Mozilla/5.0 (Linux; Android 12; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
+    private static final String FALLBACK_API_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
+    private static final long WATCH_CONFIG_TTL_MS = 30L * 60L * 1000L;
+
+    public static final String VISIONOS_UA =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+    public static final String ANDROID_UA =
+            "com.google.android.youtube/20.10.35 (Linux; U; Android 14; en_US) gzip";
+    public static final String IOS_UA =
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+    private static final Pattern API_KEY_PATTERN = Pattern.compile("\"INNERTUBE_API_KEY\":\"([^\"]+)\"");
+    private static final Pattern VISITOR_PATTERN = Pattern.compile("\"VISITOR_DATA\":\"([^\"]+)\"");
+
+    private static volatile String cachedApiKey = null;
+    private static volatile String cachedVisitorData = null;
+    private static volatile long cachedConfigAtMs = 0L;
+    private static final Object CONFIG_LOCK = new Object();
 
     public static class StreamResult {
         public final String videoUrl;
@@ -25,6 +52,7 @@ public class YouTubeExtractor {
         public final String userAgent;
         public final int width;
         public final int height;
+        public final String clientName;
 
         public StreamResult(
                 String videoUrl,
@@ -33,7 +61,8 @@ public class YouTubeExtractor {
                 long audioSize,
                 String userAgent,
                 int width,
-                int height) {
+                int height,
+                String clientName) {
             this.videoUrl = videoUrl;
             this.videoSize = videoSize;
             this.audioUrl = audioUrl;
@@ -41,11 +70,106 @@ public class YouTubeExtractor {
             this.userAgent = userAgent;
             this.width = width;
             this.height = height;
+            this.clientName = clientName;
         }
     }
 
     public static StreamResult extract(String videoId) {
         if (videoId == null || videoId.isEmpty()) return null;
+
+        // 1. VISIONOS with watch config (avoids 1 MB range 403 wall on adaptive audio + video)
+        StreamResult res = extractWithVisionOs(videoId, false);
+        if (res != null) return res;
+
+        // 2. ANDROID client (also provides muxed fallback if adaptive is missing audio)
+        res = extractWithAndroid(videoId);
+        if (res != null) return res;
+
+        // 3. Refresh watch config once and retry VISIONOS in case visitorData went stale
+        res = extractWithVisionOs(videoId, true);
+        if (res != null) return res;
+
+        // 4. Final fallback: IOS
+        return extractWithIos(videoId);
+    }
+
+    private static void ensureWatchConfig(String sampleVideoId, boolean forceRefresh) {
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && cachedApiKey != null && (now - cachedConfigAtMs) < WATCH_CONFIG_TTL_MS) {
+            return;
+        }
+        synchronized (CONFIG_LOCK) {
+            now = System.currentTimeMillis();
+            if (!forceRefresh && cachedApiKey != null && (now - cachedConfigAtMs) < WATCH_CONFIG_TTL_MS) {
+                return;
+            }
+            HttpURLConnection conn = null;
+            try {
+                String url = "https://www.youtube.com/watch?v=" + sampleVideoId + "&hl=en";
+                conn = Ipv4Http.openGetWithRedirects(url, 4000, 6000, WATCH_UA);
+                if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                    String html = readBody(conn);
+                    Matcher km = API_KEY_PATTERN.matcher(html);
+                    Matcher vm = VISITOR_PATTERN.matcher(html);
+                    cachedApiKey = km.find() ? km.group(1) : FALLBACK_API_KEY;
+                    cachedVisitorData = vm.find() ? vm.group(1) : null;
+                    cachedConfigAtMs = System.currentTimeMillis();
+                    return;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Watch config fetch failed: " + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            if (cachedApiKey == null) {
+                cachedApiKey = FALLBACK_API_KEY;
+                cachedConfigAtMs = System.currentTimeMillis();
+            }
+        }
+    }
+
+    private static StreamResult extractWithVisionOs(String videoId, boolean forceRefreshConfig) {
+        try {
+            ensureWatchConfig(videoId, forceRefreshConfig);
+            String apiKey = cachedApiKey != null ? cachedApiKey : FALLBACK_API_KEY;
+
+            JSONObject client = new JSONObject();
+            client.put("clientName", "VISIONOS");
+            client.put("clientVersion", "1.02");
+            client.put("deviceMake", "Apple");
+            client.put("deviceModel", "RealityDevice17,1");
+            client.put("osName", "visionOS");
+            client.put("osVersion", "26.5.23O471");
+            client.put("hl", "en");
+            client.put("gl", "US");
+
+            String endpoint = "https://www.youtube.com/youtubei/v1/player?key=" + apiKey + "&prettyPrint=false";
+            return requestAndParse(videoId, endpoint, client, VISIONOS_UA, "101", "1.02", cachedVisitorData, "VISIONOS");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static StreamResult extractWithAndroid(String videoId) {
+        try {
+            JSONObject client = new JSONObject();
+            client.put("clientName", "ANDROID");
+            client.put("clientVersion", "20.10.35");
+            client.put("osName", "Android");
+            client.put("osVersion", "14");
+            client.put("platform", "MOBILE");
+            client.put("androidSdkVersion", 34);
+            client.put("hl", "en");
+            client.put("gl", "US");
+
+            String endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+            return requestAndParse(videoId, endpoint, client, ANDROID_UA, "3", "20.10.35", null, "ANDROID");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static StreamResult extractWithIos(String videoId) {
         try {
             JSONObject client = new JSONObject();
             client.put("clientName", "IOS");
@@ -54,7 +178,27 @@ public class YouTubeExtractor {
             client.put("deviceModel", "iPhone16,2");
             client.put("osName", "iPhone");
             client.put("osVersion", "18.3.2.22D82");
+            client.put("hl", "en");
+            client.put("gl", "US");
 
+            String endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+            return requestAndParse(videoId, endpoint, client, IOS_UA, "5", "20.10.4", null, "IOS");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static StreamResult requestAndParse(
+            String videoId,
+            String endpoint,
+            JSONObject client,
+            String userAgent,
+            String clientId,
+            String clientVersion,
+            String visitorData,
+            String clientLabel) {
+        HttpURLConnection conn = null;
+        try {
             JSONObject context = new JSONObject();
             context.put("client", client);
 
@@ -64,10 +208,15 @@ public class YouTubeExtractor {
             payload.put("contentCheckOk", true);
             payload.put("racyCheckOk", true);
 
-            HttpURLConnection conn = Ipv4Http.openConnection(PLAYER_URL, 4000, 6000, IOS_UA);
+            conn = Ipv4Http.openConnection(endpoint, 4000, 6000, userAgent);
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("x-youtube-client-name", clientId);
+            conn.setRequestProperty("x-youtube-client-version", clientVersion);
+            if (visitorData != null && !visitorData.isEmpty()) {
+                conn.setRequestProperty("x-goog-visitor-id", visitorData);
+            }
 
             byte[] out = payload.toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream os = conn.getOutputStream()) {
@@ -76,25 +225,14 @@ public class YouTubeExtractor {
 
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
-                Log.w(TAG, "InnerTube HTTP " + code + " for " + videoId);
+                Log.w(TAG, "InnerTube " + clientLabel + " HTTP " + code + " for " + videoId);
                 return null;
             }
 
-            String respBody;
-            try (InputStream is = conn.getInputStream()) {
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-                respBody = new String(bos.toByteArray(), StandardCharsets.UTF_8);
-            } finally {
-                conn.disconnect();
-            }
-
+            String respBody = readBody(conn);
             JSONObject root = new JSONObject(respBody);
             JSONObject ps = root.optJSONObject("playabilityStatus");
             if (ps == null || !"OK".equalsIgnoreCase(ps.optString("status"))) {
-                Log.w(TAG, "Not playable: " + videoId + " -> " + (ps != null ? ps.optString("status") : "null"));
                 return null;
             }
 
@@ -108,7 +246,9 @@ public class YouTubeExtractor {
 
             String bestAudioUrl = null;
             long bestAudioSize = -1;
-            int bestAudioBitrate = 0;
+            int bestAudioBitrate = -1;
+            boolean bestAudioIsDefault = false;
+            boolean bestAudioNonDrc = false;
 
             JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
             if (adaptive != null) {
@@ -119,7 +259,16 @@ public class YouTubeExtractor {
                     if (url.isEmpty()) continue;
                     String mime = f.optString("mimeType", "");
 
-                    // Prefer hardware-decoded 720p H.264 (avc1) for smooth, low-load playback on Mi Box 4,
+                    // Skip HDR streams (TextureView renders SDR only)
+                    JSONObject colorInfo = f.optJSONObject("colorInfo");
+                    if (colorInfo != null) {
+                        String transfer = colorInfo.optString("transferCharacteristics", "");
+                        if (transfer.contains("SMPTEST2084") || transfer.contains("ARIB_STD_B67")) {
+                            continue;
+                        }
+                    }
+
+                    // Prefer hardware-decoded 720p H.264 (avc1) for smooth playback on TV boxes,
                     // falling back to 1080p or 480p if 720p is unavailable
                     if (mime.contains("video/mp4") && mime.contains("avc1")) {
                         int h = f.optInt("height", 0);
@@ -130,7 +279,7 @@ public class YouTubeExtractor {
                             if (bestVideoUrl == null) {
                                 isBetter = true;
                             } else if (h <= 720 && bestHeight > 720) {
-                                isBetter = true; // prefer 720p over 1080p for stability & fewer chunks
+                                isBetter = true;
                             } else if (h <= 720 && bestHeight <= 720) {
                                 isBetter = h > bestHeight;
                             } else {
@@ -144,8 +293,25 @@ public class YouTubeExtractor {
                             }
                         }
                     } else if (mime.contains("audio/mp4") && mime.contains("mp4a")) {
+                        JSONObject track = f.optJSONObject("audioTrack");
+                        boolean isDefault = (track == null) || track.optBoolean("audioIsDefault", true);
+                        String xtags = f.optString("xtags", "");
+                        boolean isNonDrc = !xtags.contains("drc");
                         int br = f.optInt("bitrate", 0);
-                        if (br > bestAudioBitrate) {
+
+                        boolean take = false;
+                        if (bestAudioUrl == null) {
+                            take = true;
+                        } else if (isDefault != bestAudioIsDefault) {
+                            take = isDefault;
+                        } else if (isNonDrc != bestAudioNonDrc) {
+                            take = isNonDrc;
+                        } else if (br > bestAudioBitrate) {
+                            take = true;
+                        }
+                        if (take) {
+                            bestAudioIsDefault = isDefault;
+                            bestAudioNonDrc = isNonDrc;
                             bestAudioBitrate = br;
                             bestAudioUrl = url;
                             bestAudioSize = parseLong(f.optString("contentLength", "-1"));
@@ -154,10 +320,14 @@ public class YouTubeExtractor {
                 }
             }
 
-            // Fallback to muxed formats if adaptive H.264 wasn't found
-            if (bestVideoUrl == null) {
+            // Fallback to muxed formats (single file with embedded audio) if adaptive audio/video missing
+            if (bestVideoUrl == null || bestAudioUrl == null) {
                 JSONArray formats = sd.optJSONArray("formats");
                 if (formats != null) {
+                    String muxUrl = null;
+                    long muxSize = -1;
+                    int muxW = 0;
+                    int muxH = 0;
                     for (int i = 0; i < formats.length(); i++) {
                         JSONObject f = formats.optJSONObject(i);
                         if (f == null) continue;
@@ -165,24 +335,52 @@ public class YouTubeExtractor {
                         if (url.isEmpty()) continue;
                         int h = f.optInt("height", 0);
                         int w = f.optInt("width", 0);
-                        if (h >= bestHeight) {
-                            bestHeight = h;
-                            bestWidth = w;
-                            bestVideoUrl = url;
-                            bestVideoSize = parseLong(f.optString("contentLength", "-1"));
-                            bestAudioUrl = null; // already muxed
-                            bestAudioSize = -1;
+                        if (h >= muxH) {
+                            muxH = h;
+                            muxW = w;
+                            muxUrl = url;
+                            muxSize = parseLong(f.optString("contentLength", "-1"));
                         }
+                    }
+                    if (bestVideoUrl == null && muxUrl != null) {
+                        bestVideoUrl = muxUrl;
+                        bestVideoSize = muxSize;
+                        bestWidth = muxW;
+                        bestHeight = muxH;
+                        bestAudioUrl = null;
+                        bestAudioSize = -1;
                     }
                 }
             }
 
             if (bestVideoUrl == null) return null;
-            Log.i(TAG, "Resolved " + videoId + " -> " + bestWidth + "x" + bestHeight + " (" + bestVideoSize + " bytes)");
-            return new StreamResult(bestVideoUrl, bestVideoSize, bestAudioUrl, bestAudioSize, IOS_UA, bestWidth, bestHeight);
+            Log.i(TAG, "Resolved [" + clientLabel + "] " + videoId + " -> " + bestWidth + "x" + bestHeight
+                    + " (V=" + bestVideoSize + " A=" + bestAudioSize + ")");
+            return new StreamResult(
+                    bestVideoUrl,
+                    bestVideoSize,
+                    bestAudioUrl,
+                    bestAudioSize,
+                    userAgent,
+                    bestWidth,
+                    bestHeight,
+                    clientLabel
+            );
         } catch (Exception e) {
-            Log.w(TAG, "Extract failed for " + videoId + ": " + e.getMessage());
+            Log.w(TAG, "Extract [" + clientLabel + "] failed for " + videoId + ": " + e.getMessage());
             return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String readBody(HttpURLConnection conn) throws Exception {
+        try (InputStream is = conn.getInputStream()) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 

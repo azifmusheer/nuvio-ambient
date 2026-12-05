@@ -10,6 +10,7 @@ import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -101,13 +102,26 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private WeatherIconView weatherIcon;
     private TextView weatherText;
     private TextClock clockText;
+    private TextView statusPill;
 
     private Surface videoSurface;
     private MediaPlayer videoPlayer;
     private MediaPlayer audioPlayer;
     private YouTubeMediaDataSource activeVideoSource;
     private YouTubeMediaDataSource activeAudioSource;
+    private YouTubeExtractor.StreamResult currentStream;
     private Bitmap activeLogoBitmap;
+
+    private boolean videoPrepared = false;
+    private boolean audioPrepared = false;
+    private boolean audioNeeded = false;
+    private boolean videoSeekDone = false;
+    private boolean audioSeekIssued = false;
+    private boolean audioSeekDone = false;
+    private boolean playbackStarted = false;
+    private boolean audioPausedForBuffer = false;
+    private int targetStartSeekMs = 0;
+    private float currentAudioSpeed = 1.0f;
 
     private final Object prefetchLock = new Object();
     private PreparedTrailer prefetchedNext = null;
@@ -134,6 +148,26 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             if (!destroyed) {
                 playNext();
             }
+        }
+    };
+
+    private final Runnable hideStatusRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (statusPill != null) {
+                statusPill.animate().alpha(0f).setDuration(220).withEndAction(() -> {
+                    if (statusPill != null) statusPill.setVisibility(View.GONE);
+                }).start();
+            }
+        }
+    };
+
+    private final Runnable syncCheckRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed || !playbackStarted) return;
+            syncAudioToVideoTick();
+            mainHandler.postDelayed(this, 250L);
         }
     };
 
@@ -169,21 +203,14 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         weatherIcon = root.findViewById(R.id.weatherIcon);
         weatherText = root.findViewById(R.id.weatherText);
         clockText = root.findViewById(R.id.clockText);
+        statusPill = root.findViewById(R.id.statusPill);
 
         String clockFmt = config.use24Hour ? "HH:mm" : "h:mm a";
         clockText.setFormat12Hour(clockFmt);
         clockText.setFormat24Hour(clockFmt);
         applyClockStyle();
 
-        if (AppConfig.OK_ACTION_STREMIO.equals(config.okAction)) {
-            hintText.setText("OK to open in Stremio  •  ▶ Next");
-        } else if (AppConfig.OK_ACTION_YOUTUBE.equals(config.okAction)) {
-            hintText.setText("OK to watch on YouTube  •  ▶ Next");
-        } else if (AppConfig.OK_ACTION_EXIT.equals(config.okAction)) {
-            hintText.setText("▶ Next Trailer  •  Back to Exit");
-        } else {
-            hintText.setText("OK to open in Nuvio  •  ▶ Next");
-        }
+        updateHintText();
 
         titleText.setText("");
         subtitleText.setText("");
@@ -583,7 +610,11 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             YouTubeMediaDataSource ads = null;
             if (!config.muted && stream.audioUrl != null && !stream.audioUrl.isEmpty() && stream.audioSize > 0) {
                 ads = new YouTubeMediaDataSource(stream.audioUrl, stream.userAgent, stream.audioSize);
-                ads.prefetchFirstChunk(!isPrefetch);
+                if (!ads.prefetchFirstChunk(!isPrefetch)) {
+                    Log.w(TAG, "Audio chunk 0 prefetch failed for " + item.youtubeId);
+                    ads.close();
+                    ads = null;
+                }
             }
 
             Bitmap logoBmp = null;
@@ -729,6 +760,33 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         mainHandler.postDelayed(advanceRunnable, delay);
     }
 
+    private void updateHintText() {
+        if (hintText == null) return;
+        String okPart;
+        if (AppConfig.OK_ACTION_STREMIO.equals(config.okAction)) {
+            okPart = "OK Stremio";
+        } else if (AppConfig.OK_ACTION_YOUTUBE.equals(config.okAction)) {
+            okPart = "OK YouTube";
+        } else if (AppConfig.OK_ACTION_EXIT.equals(config.okAction)) {
+            okPart = "Back Exit";
+        } else {
+            okPart = "OK Nuvio";
+        }
+        String soundPart = config.muted ? "▲ Sound On" : "▲ Mute";
+        hintText.setText(okPart + "  •  " + soundPart + "  •  ▼ Save to List  •  ▶ Next");
+    }
+
+    private void showStatusPill(String text) {
+        if (statusPill == null || destroyed) return;
+        mainHandler.removeCallbacks(hideStatusRunnable);
+        statusPill.animate().cancel();
+        statusPill.setText(text);
+        statusPill.setAlpha(0f);
+        statusPill.setVisibility(View.VISIBLE);
+        statusPill.animate().alpha(1f).setDuration(160).start();
+        mainHandler.postDelayed(hideStatusRunnable, 2400L);
+    }
+
     private void startPlayback(
             YouTubeExtractor.StreamResult stream,
             YouTubeMediaDataSource videoDs,
@@ -748,6 +806,20 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
         releasePlayers();
 
+        currentStream = stream;
+        videoPrepared = false;
+        audioPrepared = false;
+        videoSeekDone = false;
+        audioSeekIssued = false;
+        audioSeekDone = false;
+        playbackStarted = false;
+        audioPausedForBuffer = false;
+        targetStartSeekMs = 0;
+        currentAudioSpeed = 1.0f;
+
+        boolean hasAudioUrl = stream != null && stream.audioUrl != null && !stream.audioUrl.isEmpty();
+        audioNeeded = !config.muted && (audioDs != null || hasAudioUrl);
+
         try {
             final MediaPlayer mp = new MediaPlayer();
             videoPlayer = mp;
@@ -766,7 +838,9 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 mp.setDataSource(host.getHostContext(), Uri.parse(stream.videoUrl), headers);
             }
 
-            if (config.muted) {
+            if (config.muted && hasAudioUrl) {
+                mp.setVolume(0f, 0f);
+            } else if (config.muted) {
                 mp.setVolume(0f, 0f);
             }
 
@@ -779,7 +853,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             });
 
             mp.setOnInfoListener((player, what, extra) -> {
-                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && token == loadToken.get()) {
+                if (token != loadToken.get() || destroyed) return false;
+                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                     Log.i(TAG, "Video rendering started (hidden for pre-crop)!");
                     consecutiveFailures = 0;
                     if (currentItem != null) {
@@ -789,7 +864,37 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                     schedulePrefetchNext();
                     return true;
                 }
+                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                    if (audioPlayer != null && !config.muted) {
+                        try {
+                            if (audioPlayer.isPlaying()) {
+                                audioPlayer.pause();
+                                audioPausedForBuffer = true;
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    return false;
+                }
+                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                    if (audioPausedForBuffer && audioPlayer != null && !config.muted) {
+                        audioPausedForBuffer = false;
+                        try {
+                            int pos = player.getCurrentPosition();
+                            if (pos >= 0) audioPlayer.seekTo(pos);
+                            audioPlayer.start();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    return false;
+                }
                 return false;
+            });
+
+            mp.setOnSeekCompleteListener(player -> {
+                if (destroyed || token != loadToken.get()) return;
+                videoSeekDone = true;
+                maybeBeginSynchronizedStart(token, true);
             });
 
             mp.setOnPreparedListener(player -> {
@@ -797,32 +902,11 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                     releasePlayers();
                     return;
                 }
-                Log.i(TAG, "MediaPlayer prepared! duration=" + player.getDuration() + "ms");
                 int duration = player.getDuration();
-                if (duration > 35000) {
-                    try {
-                        player.seekTo(5000);
-                    } catch (Exception ignored) {
-                    }
-                }
-                player.start();
-                schedulePrefetchNext();
-
-                // Safety net if a decoder skips MEDIA_INFO_VIDEO_RENDERING_START
-                mainHandler.postDelayed(() -> {
-                    if (!destroyed && token == loadToken.get() && !probeStarted) {
-                        beginPreCropAndReveal(token);
-                    }
-                }, 420);
-
-                if (!config.muted && (audioDs != null || (stream.audioUrl != null && !stream.audioUrl.isEmpty()))) {
-                    startAudioTrack(stream.audioUrl, audioDs, stream.userAgent, duration > 35000 ? 5000 : 0, token);
-                }
-
-                if (config.clipDurationSec > 0) {
-                    mainHandler.removeCallbacks(advanceRunnable);
-                    mainHandler.postDelayed(advanceRunnable, config.clipDurationSec * 1000L);
-                }
+                targetStartSeekMs = duration > 35000 ? 5000 : 0;
+                videoPrepared = true;
+                Log.i(TAG, "Video MediaPlayer prepared! duration=" + duration + "ms audioNeeded=" + audioNeeded);
+                maybeBeginSynchronizedStart(token, false);
             });
 
             mp.setOnCompletionListener(player -> {
@@ -832,7 +916,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             });
 
             mp.setOnErrorListener((player, what, extra) -> {
-                Log.w(TAG, "MediaPlayer error what=" + what + " extra=" + extra);
+                Log.w(TAG, "Video MediaPlayer error what=" + what + " extra=" + extra);
                 if (!destroyed && token == loadToken.get()) {
                     onTrailerUnavailable(token);
                 }
@@ -840,17 +924,22 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             });
 
             mp.prepareAsync();
+
+            if (audioNeeded) {
+                prepareAudioTrackParallel(stream.audioUrl, audioDs, stream.userAgent, token);
+            } else if (audioDs != null) {
+                audioDs.close();
+            }
         } catch (Exception e) {
             Log.w(TAG, "Failed to start MediaPlayer: " + e.getMessage());
             onTrailerUnavailable(token);
         }
     }
 
-    private void startAudioTrack(
+    private void prepareAudioTrackParallel(
             String audioUrl,
             YouTubeMediaDataSource audioDs,
             String userAgent,
-            int seekMs,
             int token) {
         try {
             MediaPlayer ap = new MediaPlayer();
@@ -867,25 +956,304 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 headers.put("User-Agent", userAgent);
                 ap.setDataSource(host.getHostContext(), Uri.parse(audioUrl), headers);
             }
+            if (config.muted) {
+                ap.setVolume(0f, 0f);
+            }
+            ap.setOnSeekCompleteListener(player -> {
+                if (destroyed || token != loadToken.get()) return;
+                audioSeekDone = true;
+                maybeBeginSynchronizedStart(token, true);
+            });
             ap.setOnPreparedListener(player -> {
                 if (destroyed || token != loadToken.get()) {
                     try { player.release(); } catch (Exception ignored) {}
                     return;
                 }
+                audioPrepared = true;
+                Log.i(TAG, "Audio MediaPlayer prepared in parallel!");
+                maybeBeginSynchronizedStart(token, false);
+            });
+            ap.setOnErrorListener((player, what, extra) -> {
+                Log.w(TAG, "Audio MediaPlayer error what=" + what + " extra=" + extra);
+                if (token == loadToken.get()) {
+                    audioNeeded = false;
+                    audioPrepared = false;
+                    audioSeekDone = true;
+                    try { player.release(); } catch (Exception ignored) {}
+                    if (audioPlayer == player) audioPlayer = null;
+                    maybeBeginSynchronizedStart(token, false);
+                }
+                return true;
+            });
+            ap.prepareAsync();
+        } catch (Exception e) {
+            Log.w(TAG, "Audio setup failed: " + e.getMessage());
+            audioNeeded = false;
+            audioPrepared = false;
+            audioSeekDone = true;
+            maybeBeginSynchronizedStart(token, false);
+        }
+    }
+
+    private void maybeBeginSynchronizedStart(int token, boolean fromSeekComplete) {
+        if (destroyed || token != loadToken.get() || playbackStarted) return;
+        if (!videoPrepared || (audioNeeded && !audioPrepared)) return;
+
+        if (!fromSeekComplete && targetStartSeekMs > 0) {
+            videoSeekDone = false;
+            audioSeekIssued = false;
+            audioSeekDone = !audioNeeded;
+            try {
+                if (videoPlayer != null) videoPlayer.seekTo(targetStartSeekMs);
+            } catch (Exception ignored) {
+                videoSeekDone = true;
+            }
+            // Safety timeout in case a device decoder omits OnSeekCompleteListener
+            mainHandler.postDelayed(() -> {
+                if (!destroyed && token == loadToken.get() && !playbackStarted) {
+                    videoSeekDone = true;
+                    audioSeekIssued = true;
+                    audioSeekDone = true;
+                    maybeBeginSynchronizedStart(token, true);
+                }
+            }, 800L);
+            return;
+        }
+
+        // Wait for video keyframe seek first so audio can match the exact keyframe timestamp
+        if (targetStartSeekMs > 0 && !videoSeekDone) {
+            return;
+        }
+
+        if (targetStartSeekMs > 0 && audioNeeded && !audioSeekIssued) {
+            audioSeekIssued = true;
+            int actualVideoPos = targetStartSeekMs;
+            try {
+                if (videoPlayer != null) {
+                    int vp = videoPlayer.getCurrentPosition();
+                    if (vp >= 0) actualVideoPos = vp;
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                if (audioPlayer != null) audioPlayer.seekTo(actualVideoPos);
+                return;
+            } catch (Exception ignored) {
+                audioSeekDone = true;
+            }
+        }
+
+        if (targetStartSeekMs > 0 && audioNeeded && !audioSeekDone) {
+            return;
+        }
+
+        playbackStarted = true;
+        currentAudioSpeed = 1.0f;
+
+        try {
+            if (audioNeeded && audioPlayer != null && !config.muted) {
+                audioPlayer.start();
+            }
+            if (videoPlayer != null) {
+                videoPlayer.start();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Start playback error: " + e.getMessage());
+        }
+
+        schedulePrefetchNext();
+
+        // Safety net if a decoder skips MEDIA_INFO_VIDEO_RENDERING_START
+        mainHandler.postDelayed(() -> {
+            if (!destroyed && token == loadToken.get() && !probeStarted) {
+                beginPreCropAndReveal(token);
+            }
+        }, 420L);
+
+        if (audioNeeded && audioPlayer != null && !config.muted) {
+            mainHandler.removeCallbacks(syncCheckRunnable);
+            mainHandler.postDelayed(syncCheckRunnable, 250L);
+        }
+
+        if (config.clipDurationSec > 0) {
+            mainHandler.removeCallbacks(advanceRunnable);
+            mainHandler.postDelayed(advanceRunnable, config.clipDurationSec * 1000L);
+        }
+    }
+
+    private void syncAudioToVideoTick() {
+        MediaPlayer mp = videoPlayer;
+        MediaPlayer ap = audioPlayer;
+        if (mp == null || ap == null || config.muted || audioPausedForBuffer) return;
+        try {
+            if (!mp.isPlaying() || !ap.isPlaying()) return;
+            int vPos = mp.getCurrentPosition();
+            int aPos = ap.getCurrentPosition();
+            if (vPos < 0 || aPos < 0) return;
+            int driftMs = vPos - aPos;
+
+            if (Math.abs(driftMs) > 360) {
+                setAudioSpeed(ap, 1.0f);
+                ap.seekTo(vPos);
+                Log.d(TAG, "A/V re-aligned jump drift=" + driftMs + "ms -> " + vPos + "ms");
+            } else if (driftMs > 55) {
+                setAudioSpeed(ap, 1.06f);
+            } else if (driftMs < -55) {
+                setAudioSpeed(ap, 0.94f);
+            } else if (Math.abs(driftMs) <= 30 && currentAudioSpeed != 1.0f) {
+                setAudioSpeed(ap, 1.0f);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void setAudioSpeed(MediaPlayer ap, float speed) {
+        if (ap == null || Math.abs(currentAudioSpeed - speed) < 0.005f) return;
+        try {
+            PlaybackParams params = ap.getPlaybackParams();
+            params.setSpeed(speed);
+            ap.setPlaybackParams(params);
+            currentAudioSpeed = speed;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void toggleAudioLive() {
+        Context ctx = host.getHostContext();
+        config.muted = !config.muted;
+        config.save(ctx);
+        updateHintText();
+
+        if (config.muted) {
+            mainHandler.removeCallbacks(syncCheckRunnable);
+            if (videoPlayer != null) {
+                try { videoPlayer.setVolume(0f, 0f); } catch (Exception ignored) {}
+            }
+            if (audioPlayer != null) {
                 try {
-                    if (videoPlayer != null && videoPlayer.isPlaying()) {
-                        player.seekTo(videoPlayer.getCurrentPosition());
-                    } else if (seekMs > 0) {
-                        player.seekTo(seekMs);
-                    }
+                    audioPlayer.setVolume(0f, 0f);
+                    if (audioPlayer.isPlaying()) audioPlayer.pause();
+                } catch (Exception ignored) {
+                }
+            }
+            showStatusPill("Audio Muted");
+            return;
+        }
+
+        showStatusPill("Audio On");
+        boolean hasSeparateAudio = currentStream != null
+                && currentStream.audioUrl != null && !currentStream.audioUrl.isEmpty();
+
+        if (!hasSeparateAudio) {
+            if (videoPlayer != null) {
+                try { videoPlayer.setVolume(1f, 1f); } catch (Exception ignored) {}
+            }
+            return;
+        }
+
+        if (audioPlayer != null) {
+            try {
+                audioNeeded = true;
+                audioPlayer.setVolume(1f, 1f);
+                int vPos = videoPlayer != null ? videoPlayer.getCurrentPosition() : 0;
+                if (vPos >= 0) audioPlayer.seekTo(vPos);
+                audioPlayer.start();
+                mainHandler.removeCallbacks(syncCheckRunnable);
+                mainHandler.postDelayed(syncCheckRunnable, 250L);
+            } catch (Exception ignored) {
+            }
+            return;
+        }
+
+        // Trailer started muted without an audio DataSource; spin it up now locked to current position
+        final int token = loadToken.get();
+        final YouTubeExtractor.StreamResult stream = currentStream;
+        executor.execute(() -> {
+            YouTubeMediaDataSource ads = null;
+            if (stream.audioSize > 0) {
+                ads = new YouTubeMediaDataSource(stream.audioUrl, stream.userAgent, stream.audioSize);
+                if (!ads.prefetchFirstChunk(true)) {
+                    ads.close();
+                    ads = null;
+                }
+            }
+            final YouTubeMediaDataSource readyAudioDs = ads;
+            mainHandler.post(() -> {
+                if (destroyed || token != loadToken.get() || config.muted) {
+                    if (readyAudioDs != null) readyAudioDs.close();
+                    return;
+                }
+                startLiveUnmutedAudio(stream.audioUrl, readyAudioDs, stream.userAgent, token);
+            });
+        });
+    }
+
+    private void startLiveUnmutedAudio(
+            String audioUrl,
+            YouTubeMediaDataSource audioDs,
+            String userAgent,
+            int token) {
+        try {
+            MediaPlayer ap = new MediaPlayer();
+            audioPlayer = ap;
+            activeAudioSource = audioDs;
+            audioNeeded = true;
+            ap.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build());
+            if (audioDs != null) {
+                ap.setDataSource(audioDs);
+            } else {
+                Map<String, String> headers = new HashMap<>();
+                headers.put("User-Agent", userAgent);
+                ap.setDataSource(host.getHostContext(), Uri.parse(audioUrl), headers);
+            }
+            ap.setOnPreparedListener(player -> {
+                if (destroyed || token != loadToken.get() || config.muted) {
+                    try { player.release(); } catch (Exception ignored) {}
+                    return;
+                }
+                try {
+                    int pos = videoPlayer != null ? videoPlayer.getCurrentPosition() : 0;
+                    if (pos > 0) player.seekTo(pos);
                     player.start();
+                    audioPrepared = true;
+                    audioSeekDone = true;
+                    mainHandler.removeCallbacks(syncCheckRunnable);
+                    mainHandler.postDelayed(syncCheckRunnable, 250L);
                 } catch (Exception ignored) {
                 }
             });
-            ap.setOnErrorListener((player, what, extra) -> true);
+            ap.setOnErrorListener((player, what, extra) -> {
+                Log.w(TAG, "Live audio enable error what=" + what + " extra=" + extra);
+                return true;
+            });
             ap.prepareAsync();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.w(TAG, "Failed live audio attach: " + e.getMessage());
         }
+    }
+
+    private void saveCurrentForWatchLater() {
+        final TrailerItem item = currentItem;
+        if (item == null) return;
+        final Context ctx = host.getHostContext();
+        executor.execute(() -> {
+            WatchLaterStore.SaveOutcome outcome = WatchLaterStore.save(ctx, item);
+            mainHandler.post(() -> {
+                if (destroyed) return;
+                if (outcome.dispatchedToNuvio) {
+                    showStatusPill(outcome.newlyAddedLocal
+                            ? "Added \"" + item.title + "\" to Nuvio List"
+                            : "Already in Nuvio List");
+                } else {
+                    showStatusPill(outcome.newlyAddedLocal
+                            ? "Saved \"" + item.title + "\" to Watch Later"
+                            : "Already in Watch Later");
+                }
+            });
+        });
     }
 
     private static final int SCAN_TOO_DARK = 0;
@@ -1090,6 +1458,19 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             playPrevious();
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP
+                || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+                || keyCode == KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK) {
+            toggleAudioLive();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_BOOKMARK) {
+            saveCurrentForWatchLater();
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return false; // Let TV hardware handle volume keys without exiting ambient mode
+        }
         if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
             if (!AppConfig.OK_ACTION_EXIT.equals(config.okAction) && currentItem != null) {
                 openCurrentItem(currentItem);
@@ -1130,7 +1511,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         }
         if (!item.id.isEmpty()) {
             Uri uri = Uri.parse("nuvio://detail/" + item.type + "/" + item.id);
-            String[] pkgs = { "com.nuvio.tv.launcher", "com.nuvio.tv", null };
+            String[] pkgs = { "com.nuvio.tv.core", "com.nuvio.tv.launcher", "com.nuvio.tv", null };
             for (String pkg : pkgs) {
                 try {
                     Intent intent = new Intent(Intent.ACTION_VIEW, uri);
@@ -1145,6 +1526,16 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     }
 
     private void releasePlayers() {
+        mainHandler.removeCallbacks(syncCheckRunnable);
+        playbackStarted = false;
+        videoPrepared = false;
+        audioPrepared = false;
+        audioNeeded = false;
+        videoSeekDone = false;
+        audioSeekIssued = false;
+        audioSeekDone = false;
+        audioPausedForBuffer = false;
+        currentAudioSpeed = 1.0f;
         if (videoPlayer != null) {
             try { videoPlayer.stop(); } catch (Exception ignored) {}
             try { videoPlayer.reset(); } catch (Exception ignored) {}
