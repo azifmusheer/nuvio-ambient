@@ -120,6 +120,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private boolean audioSeekDone = false;
     private boolean playbackStarted = false;
     private boolean audioPausedForBuffer = false;
+    private boolean playingSingleHls = false;
     private int targetStartSeekMs = 0;
     private float currentAudioSpeed = 1.0f;
 
@@ -596,24 +597,26 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 item = items.get(idx);
             }
             YouTubeExtractor.StreamResult stream = YouTubeExtractor.extract(item.youtubeId);
-            if (stream == null || stream.videoUrl == null) continue;
+            if (stream == null || (stream.videoUrl == null && stream.hlsProxyUrl == null)) continue;
 
             YouTubeMediaDataSource vds = null;
-            if (stream.videoSize > 0) {
-                vds = new YouTubeMediaDataSource(stream.videoUrl, stream.userAgent, stream.videoSize);
-                if (!vds.prefetchFirstChunk(!isPrefetch)) {
-                    vds.close();
-                    continue;
-                }
-            }
-
             YouTubeMediaDataSource ads = null;
-            if (!config.muted && stream.audioUrl != null && !stream.audioUrl.isEmpty() && stream.audioSize > 0) {
-                ads = new YouTubeMediaDataSource(stream.audioUrl, stream.userAgent, stream.audioSize);
-                if (!ads.prefetchFirstChunk(!isPrefetch)) {
-                    Log.w(TAG, "Audio chunk 0 prefetch failed for " + item.youtubeId);
-                    ads.close();
-                    ads = null;
+            if (stream.hlsProxyUrl == null) {
+                if (stream.videoSize > 0) {
+                    vds = new YouTubeMediaDataSource(stream.videoUrl, stream.userAgent, stream.videoSize);
+                    if (!vds.prefetchFirstChunk(!isPrefetch)) {
+                        vds.close();
+                        continue;
+                    }
+                }
+
+                if (!config.muted && stream.audioUrl != null && !stream.audioUrl.isEmpty() && stream.audioSize > 0) {
+                    ads = new YouTubeMediaDataSource(stream.audioUrl, stream.userAgent, stream.audioSize);
+                    if (!ads.prefetchFirstChunk(!isPrefetch)) {
+                        Log.w(TAG, "Audio chunk 0 prefetch failed for " + item.youtubeId);
+                        ads.close();
+                        ads = null;
+                    }
                 }
             }
 
@@ -817,20 +820,26 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         targetStartSeekMs = 0;
         currentAudioSpeed = 1.0f;
 
-        boolean hasAudioUrl = stream != null && stream.audioUrl != null && !stream.audioUrl.isEmpty();
-        audioNeeded = !config.muted && (audioDs != null || hasAudioUrl);
+        final boolean useHls = stream != null && stream.hlsProxyUrl != null && !stream.hlsProxyUrl.isEmpty();
+        playingSingleHls = useHls;
+        boolean hasAudioUrl = !useHls && stream != null && stream.audioUrl != null && !stream.audioUrl.isEmpty();
+        audioNeeded = !useHls && !config.muted && (audioDs != null || hasAudioUrl);
 
         try {
             final MediaPlayer mp = new MediaPlayer();
             videoPlayer = mp;
-            activeVideoSource = videoDs;
+            activeVideoSource = useHls ? null : videoDs;
             mp.setSurface(videoSurface);
             mp.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                     .build());
 
-            if (videoDs != null) {
+            if (useHls) {
+                if (videoDs != null) videoDs.close();
+                if (audioDs != null) audioDs.close();
+                mp.setDataSource(stream.hlsProxyUrl);
+            } else if (videoDs != null) {
                 mp.setDataSource(videoDs);
             } else {
                 Map<String, String> headers = new HashMap<>();
@@ -838,9 +847,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 mp.setDataSource(host.getHostContext(), Uri.parse(stream.videoUrl), headers);
             }
 
-            if (config.muted && hasAudioUrl) {
-                mp.setVolume(0f, 0f);
-            } else if (config.muted) {
+            if (config.muted) {
                 mp.setVolume(0f, 0f);
             }
 
@@ -916,8 +923,49 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             });
 
             mp.setOnErrorListener((player, what, extra) -> {
-                Log.w(TAG, "Video MediaPlayer error what=" + what + " extra=" + extra);
+                Log.w(TAG, "Video MediaPlayer error what=" + what + " extra=" + extra + " hls=" + useHls);
                 if (!destroyed && token == loadToken.get()) {
+                    if (useHls && stream.videoUrl != null && !stream.videoUrl.isEmpty()) {
+                        YouTubeExtractor.StreamResult adaptiveOnly = new YouTubeExtractor.StreamResult(
+                                stream.videoUrl,
+                                stream.videoSize,
+                                stream.audioUrl,
+                                stream.audioSize,
+                                stream.userAgent,
+                                stream.width,
+                                stream.height,
+                                stream.clientName,
+                                null);
+                        executor.execute(() -> {
+                            YouTubeMediaDataSource fv = null;
+                            if (adaptiveOnly.videoSize > 0) {
+                                fv = new YouTubeMediaDataSource(adaptiveOnly.videoUrl, adaptiveOnly.userAgent, adaptiveOnly.videoSize);
+                                if (!fv.prefetchFirstChunk(true)) {
+                                    fv.close();
+                                    fv = null;
+                                }
+                            }
+                            YouTubeMediaDataSource fa = null;
+                            if (!config.muted && adaptiveOnly.audioUrl != null && adaptiveOnly.audioSize > 0) {
+                                fa = new YouTubeMediaDataSource(adaptiveOnly.audioUrl, adaptiveOnly.userAgent, adaptiveOnly.audioSize);
+                                if (!fa.prefetchFirstChunk(true)) {
+                                    fa.close();
+                                    fa = null;
+                                }
+                            }
+                            final YouTubeMediaDataSource rv = fv;
+                            final YouTubeMediaDataSource ra = fa;
+                            mainHandler.post(() -> {
+                                if (!destroyed && token == loadToken.get()) {
+                                    startPlayback(adaptiveOnly, rv, ra, token);
+                                } else {
+                                    if (rv != null) rv.close();
+                                    if (ra != null) ra.close();
+                                }
+                            });
+                        });
+                        return true;
+                    }
                     onTrailerUnavailable(token);
                 }
                 return true;
@@ -1141,7 +1189,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         }
 
         showStatusPill("Audio On");
-        boolean hasSeparateAudio = currentStream != null
+        boolean hasSeparateAudio = !playingSingleHls && currentStream != null
                 && currentStream.audioUrl != null && !currentStream.audioUrl.isEmpty();
 
         if (!hasSeparateAudio) {
