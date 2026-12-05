@@ -7,9 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Matrix;
 import android.graphics.Shader;
-import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
@@ -23,12 +21,15 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.PixelCopy;
 import android.view.Surface;
-import android.view.TextureView;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextClock;
@@ -52,7 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
-public class TrailerPlayerController implements TextureView.SurfaceTextureListener {
+public class TrailerPlayerController implements SurfaceHolder.Callback {
     private static final String TAG = "NuvioTrailers";
     private static final long WEATHER_REFRESH_MS = 30L * 60L * 1000L;
 
@@ -114,7 +115,9 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private final AtomicInteger prefetchToken = new AtomicInteger(0);
 
     private ImageView logoImage;
-    private TextureView videoView;
+    private SurfaceView videoView;
+    private SurfaceHolder videoHolder;
+    private View videoCurtain;
     private TextView titleText;
     private View imdbPill;
     private TextView ratingBadge;
@@ -149,11 +152,12 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     private int targetStartSeekMs = 0;
     private float currentAudioSpeed = 1.0f;
 
-    private static final int MAX_PREFETCH = 2;
+    private static final int MAX_PREFETCH = 1;
     private final Object prefetchLock = new Object();
     private final Queue<PreparedTrailer> prefetchedQueue = new LinkedList<>();
     private int prefetchedTailIndex = -1;
     private boolean prefetchInFlight = false;
+    private final Runnable delayedPrefetchRunnable = this::schedulePrefetchNext;
 
     private final List<TrailerItem> items = new ArrayList<>();
     private final Set<String> seenYtIds = Collections.synchronizedSet(new HashSet<>());
@@ -248,6 +252,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
         logoImage = root.findViewById(R.id.logoImage);
         videoView = root.findViewById(R.id.videoView);
+        videoCurtain = root.findViewById(R.id.videoCurtain);
         titleText = root.findViewById(R.id.titleText);
         imdbPill = root.findViewById(R.id.imdbPill);
         ratingBadge = root.findViewById(R.id.ratingBadge);
@@ -277,11 +282,9 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         if (metacriticBadge != null) metacriticBadge.setVisibility(View.GONE);
         logoImage.setVisibility(View.GONE);
         if (weatherIcon != null) weatherIcon.setVisibility(View.GONE);
+        if (videoCurtain != null) videoCurtain.setAlpha(1f);
 
-        videoView.setSurfaceTextureListener(this);
-        if (videoView.isAvailable()) {
-            videoSurface = new Surface(videoView.getSurfaceTexture());
-        }
+        videoView.getHolder().addCallback(this);
 
         if (config.showWeather) {
             refreshWeatherAsync();
@@ -725,15 +728,15 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
         Context ctx = host.getHostContext();
         float density = ctx.getResources().getDisplayMetrics().density;
-        int maxRowWidthPx = Math.round(480f * density);
-        int pillGapPx = Math.round(5f * density);
-        int rowGapPx = Math.round(5f * density);
+        int maxRowWidthPx = Math.round(770f * density);
+        int pillGapPx = Math.round(7f * density);
+        int rowGapPx = Math.round(6f * density);
 
         LinearLayout currentRow = createCastRow(ctx);
         int currentRowWidth = 0;
         castContainer.addView(currentRow);
 
-        int count = Math.min(7, members.size());
+        int count = Math.min(5, members.size());
         for (int i = 0; i < count; i++) {
             CastClient.CastMember m = members.get(i);
             View pill = createCastGlassPill(ctx, m, density);
@@ -785,29 +788,29 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setBackgroundResource(R.drawable.satin_pill_bg);
-        int padS = Math.round(3.5f * density);
-        int padV = Math.round(2.5f * density);
-        int padE = Math.round(9f * density);
+        int padS = Math.round(4f * density);
+        int padV = Math.round(3f * density);
+        int padE = Math.round(11f * density);
         pill.setPadding(padS, padV, padE, padV);
 
-        int avatarPx = Math.round(22f * density);
+        int avatarPx = Math.round(36f * density);
         ImageView avatar = new ImageView(ctx);
         avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
         if (member.avatarBitmap != null && !member.avatarBitmap.isRecycled()) {
             avatar.setImageBitmap(member.avatarBitmap);
         }
         LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(avatarPx, avatarPx);
-        alp.setMarginEnd(Math.round(5.5f * density));
+        alp.setMarginEnd(Math.round(7f * density));
         pill.addView(avatar, alp);
 
         LinearLayout textCol = new LinearLayout(ctx);
         textCol.setOrientation(LinearLayout.VERTICAL);
 
-        int maxTextPx = Math.round(98f * density);
+        int maxTextPx = Math.round(100f * density);
         TextView nameTv = new TextView(ctx);
         nameTv.setText(member.name);
         nameTv.setTextColor(0xFFF8FAFC);
-        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         nameTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         nameTv.setSingleLine(true);
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -818,7 +821,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             TextView roleTv = new TextView(ctx);
             roleTv.setText(member.character);
             roleTv.setTextColor(0xFFB4BFCE);
-            roleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.3f);
+            roleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
             roleTv.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
             roleTv.setSingleLine(true);
             roleTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -873,7 +876,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
     private void loadCastAsync(TrailerItem item, int token) {
         if (!config.showCast) return;
-        final int avatarPx = Math.round(26f * host.getHostContext().getResources().getDisplayMetrics().density);
+        final int avatarPx = Math.round(40f * host.getHostContext().getResources().getDisplayMetrics().density);
         executor.execute(() -> {
             List<CastClient.CastMember> cast = CastClient.fetchCastWithPhotos(host.getHostContext(), item, avatarPx);
             if (destroyed || cast.isEmpty()) {
@@ -912,6 +915,23 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         }
     }
 
+    private void resetVideoSurfaceSize() {
+        if (videoView == null) return;
+        videoView.setScaleX(1f);
+        videoView.setScaleY(1f);
+        ViewGroup.LayoutParams rawLp = videoView.getLayoutParams();
+        if (rawLp instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
+            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT
+                    || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.gravity = Gravity.CENTER;
+                videoView.setLayoutParams(lp);
+            }
+        }
+    }
+
     private void playPrepared(PreparedTrailer ready) {
         if (destroyed) {
             ready.close();
@@ -932,8 +952,12 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
         }
 
         Log.i(TAG, "Instant switch to pre-buffered trailer: " + ready.item.title);
-        videoView.animate().cancel();
-        videoView.setAlpha(0f);
+        if (videoCurtain != null) {
+            videoCurtain.animate().cancel();
+            videoCurtain.setAlpha(1f);
+        }
+        resetVideoSurfaceSize();
+        mainHandler.removeCallbacks(delayedPrefetchRunnable);
         releasePlayers();
 
         applyMetadataUi(ready.item, ready.logoBitmap, ready.extraRatings, ready.castMembers);
@@ -944,12 +968,12 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             loadCastAsync(ready.item, token);
         }
         startPlayback(ready.stream, ready.videoDataSource, ready.audioDataSource, token);
-        schedulePrefetchNext();
     }
 
     private void playIndex(int idx) {
         if (destroyed || items.isEmpty()) return;
         mainHandler.removeCallbacks(advanceRunnable);
+        mainHandler.removeCallbacks(delayedPrefetchRunnable);
 
         final int token = loadToken.incrementAndGet();
         currentVideoWidth = 0;
@@ -963,8 +987,11 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             zoomAnimator = null;
         }
 
-        videoView.animate().cancel();
-        videoView.setAlpha(0f);
+        if (videoCurtain != null) {
+            videoCurtain.animate().cancel();
+            videoCurtain.setAlpha(1f);
+        }
+        resetVideoSurfaceSize();
         releasePlayers();
         currentIndex = idx;
         synchronized (items) {
@@ -973,7 +1000,6 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                 applyMetadataUi(currentItem, null, null, null);
             }
         }
-        schedulePrefetchNext();
 
         executor.execute(() -> {
             PreparedTrailer prepared = prepareInBackground(idx, token, false);
@@ -1003,7 +1029,6 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                     loadCastAsync(prepared.item, token);
                 }
                 startPlayback(prepared.stream, prepared.videoDataSource, prepared.audioDataSource, token);
-                schedulePrefetchNext();
             });
         });
     }
@@ -1032,11 +1057,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
 
             YouTubeMediaDataSource vds = null;
             YouTubeMediaDataSource ads = null;
-            if (stream.hlsProxyUrl != null) {
-                if (!isPrefetch) {
-                    LocalHlsProxy.warmUpAsync(stream.hlsProxyUrl);
-                }
-            } else {
+            if (stream.hlsProxyUrl == null) {
                 if (stream.videoSize > 0) {
                     vds = new YouTubeMediaDataSource(stream.videoUrl, stream.userAgent, stream.videoSize);
                     if (!vds.prefetchFirstChunk(!isPrefetch)) {
@@ -1060,26 +1081,16 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             List<CastClient.CastMember> castMembers = null;
 
             if (isPrefetch) {
-                final String hlsUrl = stream.hlsProxyUrl;
-                final java.util.concurrent.Future<Void> hlsFut = (hlsUrl != null)
-                        ? assetPool.submit(() -> {
-                            LocalHlsProxy.prefetchOpeningSegments(hlsUrl, 1600L);
-                            return null;
-                        })
-                        : null;
                 final java.util.concurrent.Future<Bitmap> logoFut = (config.showLogos && !item.logoUrl.isEmpty())
                         ? assetPool.submit(() -> downloadLogoBitmap(item.logoUrl))
                         : null;
                 final java.util.concurrent.Future<RatingsClient.ExtraRatings> rateFut =
                         assetPool.submit(() -> RatingsClient.fetch(host.getHostContext(), item));
-                final int avatarPx = Math.round(24f * host.getHostContext().getResources().getDisplayMetrics().density);
+                final int avatarPx = Math.round(40f * host.getHostContext().getResources().getDisplayMetrics().density);
                 final java.util.concurrent.Future<List<CastClient.CastMember>> castFut = config.showCast
                         ? assetPool.submit(() -> CastClient.fetchCastWithPhotos(host.getHostContext(), item, avatarPx))
                         : null;
 
-                if (hlsFut != null) {
-                    try { hlsFut.get(1800L, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
-                }
                 if (logoFut != null) {
                     try { logoBmp = logoFut.get(2200L, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
                 }
@@ -1270,7 +1281,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             YouTubeMediaDataSource videoDs,
             YouTubeMediaDataSource audioDs,
             int token) {
-        if (videoSurface == null) {
+        if (videoHolder == null || videoSurface == null || !videoSurface.isValid()) {
             mainHandler.postDelayed(() -> {
                 if (!destroyed && token == loadToken.get()) {
                     startPlayback(stream, videoDs, audioDs, token);
@@ -1278,7 +1289,7 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                     if (videoDs != null) videoDs.close();
                     if (audioDs != null) audioDs.close();
                 }
-            }, 200);
+            }, 150);
             return;
         }
 
@@ -1304,7 +1315,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             final MediaPlayer mp = new MediaPlayer();
             videoPlayer = mp;
             activeVideoSource = useHls ? null : videoDs;
-            mp.setSurface(videoSurface);
+            mp.setDisplay(videoHolder);
+            mp.setScreenOnWhilePlaying(true);
             mp.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
@@ -1343,7 +1355,8 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
                         WatchedHistory.markWatched(host.getHostContext(), currentItem);
                     }
                     beginPreCropAndReveal(token);
-                    schedulePrefetchNext();
+                    mainHandler.removeCallbacks(delayedPrefetchRunnable);
+                    mainHandler.postDelayed(delayedPrefetchRunnable, 2800L);
                     return true;
                 }
                 if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
@@ -1584,8 +1597,6 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             Log.w(TAG, "Start playback error: " + e.getMessage());
         }
 
-        schedulePrefetchNext();
-
         // Safety net if a decoder skips MEDIA_INFO_VIDEO_RENDERING_START
         mainHandler.postDelayed(() -> {
             if (!destroyed && token == loadToken.get() && !probeStarted) {
@@ -1804,103 +1815,121 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     }
 
     private void probeLetterboxThenReveal(int token, int attempt) {
-        if (destroyed || token != loadToken.get()) return;
-        if (videoRevealed) return;
-
-        int res = detectLetterboxAndZoom(token, false);
-        if (res == SCAN_CROPPED) {
-            Log.i(TAG, "Pre-cropped before reveal (attempt=" + attempt + ", zoom=" + letterboxZoom + ")");
-            revealVideo(token);
-            return;
-        }
-        if (res == SCAN_FULL_16_9) {
-            letterboxLocked = true;
-            revealVideo(token);
-            return;
-        }
-        // Frame was too dark (fade-in/black frame) — retry briefly while staying hidden
-        if (attempt < 5) {
-            mainHandler.postDelayed(() -> probeLetterboxThenReveal(token, attempt + 1), 110);
-        } else {
-            revealVideo(token);
-            // One gentle animated fallback check in case a long dark intro clears later
-            mainHandler.postDelayed(() -> {
-                if (!destroyed && token == loadToken.get() && !letterboxLocked) {
-                    detectLetterboxAndZoom(token, true);
-                }
-            }, 2000);
-        }
+        if (destroyed || token != loadToken.get() || videoRevealed) return;
+        detectLetterboxAndZoomAsync(token, false, res -> {
+            if (destroyed || token != loadToken.get() || videoRevealed) return;
+            if (res == SCAN_CROPPED) {
+                Log.i(TAG, "Pre-cropped before reveal (attempt=" + attempt + ", zoom=" + letterboxZoom + ")");
+                revealVideo(token);
+                return;
+            }
+            if (res == SCAN_FULL_16_9) {
+                letterboxLocked = true;
+                revealVideo(token);
+                return;
+            }
+            if (attempt < 5) {
+                mainHandler.postDelayed(() -> probeLetterboxThenReveal(token, attempt + 1), 110);
+            } else {
+                revealVideo(token);
+                mainHandler.postDelayed(() -> {
+                    if (!destroyed && token == loadToken.get() && !letterboxLocked) {
+                        detectLetterboxAndZoomAsync(token, true, null);
+                    }
+                }, 2000);
+            }
+        });
     }
 
     private void revealVideo(int token) {
         if (destroyed || token != loadToken.get() || videoRevealed) return;
         videoRevealed = true;
         Log.i(TAG, "Revealing pre-cropped video (zoom=" + letterboxZoom + ")");
-        videoView.animate().cancel();
-        videoView.animate().alpha(1f).setDuration(460).start();
+        if (videoCurtain != null) {
+            videoCurtain.animate().cancel();
+            videoCurtain.animate().alpha(0f).setDuration(460).start();
+        }
         playPendingRatingsIntro();
         playPendingCastIntro();
+        mainHandler.removeCallbacks(delayedPrefetchRunnable);
+        mainHandler.postDelayed(delayedPrefetchRunnable, 2800L);
     }
 
-    private int detectLetterboxAndZoom(int token, boolean animateZoom) {
-        if (!config.fillScreen || !videoView.isAvailable()) return SCAN_FULL_16_9;
+    private interface ScanCallback {
+        void onResult(int scanResult);
+    }
+
+    private void detectLetterboxAndZoomAsync(int token, boolean animateZoom, ScanCallback cb) {
+        if (!config.fillScreen || videoSurface == null || !videoSurface.isValid()
+                || videoView.getWidth() <= 0 || videoView.getHeight() <= 0) {
+            if (cb != null) cb.onResult(SCAN_FULL_16_9);
+            return;
+        }
         final int w = 160;
         final int h = 90;
-        Bitmap bmp = null;
+        final Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         try {
-            bmp = videoView.getBitmap(w, h);
-            if (bmp == null) return SCAN_TOO_DARK;
-
-            int[] pixels = new int[w * h];
-            bmp.getPixels(pixels, 0, w, 0, 0, w, h);
-
-            long centerLumaSum = 0;
-            int centerCount = 0;
-            for (int y = 28; y < 62; y += 2) {
-                for (int x = 16; x < w - 16; x += 4) {
-                    centerLumaSum += pixelLuma(pixels[y * w + x]);
-                    centerCount++;
-                }
-            }
-            if (centerCount == 0 || (centerLumaSum / centerCount) < 14) {
-                return SCAN_TOO_DARK;
-            }
-
-            int topBars = 0;
-            for (int y = 0; y < 22; y++) {
-                if (isBlackBarRow(pixels, w, y)) topBars++;
-                else break;
-            }
-
-            int bottomBars = 0;
-            for (int y = h - 1; y >= h - 22; y--) {
-                if (isBlackBarRow(pixels, w, y)) bottomBars++;
-                else break;
-            }
-
-            if (topBars >= 2 && bottomBars >= 2) {
-                int bars = Math.min(14, Math.max(topBars, bottomBars));
-                if (bars >= 4) {
-                    float visibleRatio = (h - 2f * (bars + 1f)) / (float) h;
-                    if (visibleRatio > 0.55f && visibleRatio < 0.96f) {
-                        final float targetZoom = Math.min(1.45f, 1.0f / visibleRatio);
-                        letterboxLocked = true;
-                        Log.i(TAG, "Letterbox cropped: top=" + topBars + " bottom=" + bottomBars + " -> zoom=" + targetZoom);
-                        if (animateZoom) {
-                            animateLetterboxZoom(token, letterboxZoom, targetZoom);
-                        } else {
-                            letterboxZoom = targetZoom;
-                            applyCenterCropTransform(currentVideoWidth, currentVideoHeight, letterboxZoom);
-                        }
-                        return SCAN_CROPPED;
+            PixelCopy.request(videoView, bmp, copyResult -> {
+                try {
+                    if (destroyed || token != loadToken.get() || copyResult != PixelCopy.SUCCESS) {
+                        if (cb != null) cb.onResult(SCAN_TOO_DARK);
+                        return;
                     }
+                    int[] pixels = new int[w * h];
+                    bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+
+                    long centerLumaSum = 0;
+                    int centerCount = 0;
+                    for (int y = 28; y < 62; y += 2) {
+                        for (int x = 16; x < w - 16; x += 4) {
+                            centerLumaSum += pixelLuma(pixels[y * w + x]);
+                            centerCount++;
+                        }
+                    }
+                    if (centerCount == 0 || (centerLumaSum / centerCount) < 14) {
+                        if (cb != null) cb.onResult(SCAN_TOO_DARK);
+                        return;
+                    }
+
+                    int topBars = 0;
+                    for (int y = 0; y < 22; y++) {
+                        if (isBlackBarRow(pixels, w, y)) topBars++;
+                        else break;
+                    }
+
+                    int bottomBars = 0;
+                    for (int y = h - 1; y >= h - 22; y--) {
+                        if (isBlackBarRow(pixels, w, y)) bottomBars++;
+                        else break;
+                    }
+
+                    if (topBars >= 2 && bottomBars >= 2) {
+                        int bars = Math.min(14, Math.max(topBars, bottomBars));
+                        if (bars >= 4) {
+                            float visibleRatio = (h - 2f * (bars + 1f)) / (float) h;
+                            if (visibleRatio > 0.55f && visibleRatio < 0.96f) {
+                                final float targetZoom = Math.min(1.45f, 1.0f / visibleRatio);
+                                letterboxLocked = true;
+                                Log.i(TAG, "Letterbox cropped: top=" + topBars + " bottom=" + bottomBars + " -> zoom=" + targetZoom);
+                                if (animateZoom) {
+                                    animateLetterboxZoom(token, letterboxZoom, targetZoom);
+                                } else {
+                                    letterboxZoom = targetZoom;
+                                    applyCenterCropTransform(currentVideoWidth, currentVideoHeight, letterboxZoom);
+                                }
+                                if (cb != null) cb.onResult(SCAN_CROPPED);
+                                return;
+                            }
+                        }
+                    }
+                    if (cb != null) cb.onResult(SCAN_FULL_16_9);
+                } finally {
+                    bmp.recycle();
                 }
-            }
-            return SCAN_FULL_16_9;
-        } catch (Exception ignored) {
-            return SCAN_TOO_DARK;
-        } finally {
-            if (bmp != null) bmp.recycle();
+            }, mainHandler);
+        } catch (Exception e) {
+            bmp.recycle();
+            if (cb != null) cb.onResult(SCAN_FULL_16_9);
         }
     }
 
@@ -1941,8 +1970,12 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
     }
 
     private void applyCenterCropTransform(int videoWidth, int videoHeight, float extraZoom) {
-        int viewWidth = videoView.getWidth();
-        int viewHeight = videoView.getHeight();
+        View parent = (videoView != null && videoView.getParent() instanceof View)
+                ? (View) videoView.getParent()
+                : videoView;
+        if (parent == null) return;
+        int viewWidth = parent.getWidth();
+        int viewHeight = parent.getHeight();
         if (viewWidth <= 0 || viewHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return;
 
         float viewRatio = (float) viewWidth / viewHeight;
@@ -1966,9 +1999,21 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             }
         }
 
-        Matrix matrix = new Matrix();
-        matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f);
-        videoView.setTransform(matrix);
+        int targetW = Math.round(viewWidth * scaleX);
+        int targetH = Math.round(viewHeight * scaleY);
+        ViewGroup.LayoutParams rawLp = videoView.getLayoutParams();
+        if (rawLp instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
+            if (lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
+                lp.width = targetW;
+                lp.height = targetH;
+                lp.gravity = Gravity.CENTER;
+                videoView.setLayoutParams(lp);
+            }
+        } else {
+            videoView.setScaleX(scaleX);
+            videoView.setScaleY(scaleY);
+        }
     }
 
     public boolean handleKeyEvent(KeyEvent event) {
@@ -2097,37 +2142,33 @@ public class TrailerPlayerController implements TextureView.SurfaceTextureListen
             activeLogoBitmap = null;
         }
         if (videoSurface != null) {
-            try { videoSurface.release(); } catch (Exception ignored) {}
             videoSurface = null;
         }
+        videoHolder = null;
         executor.shutdownNow();
         prefetchExecutor.shutdownNow();
         assetPool.shutdownNow();
     }
 
     @Override
-    public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-        videoSurface = new Surface(surface);
+    public void surfaceCreated(SurfaceHolder holder) {
+        videoHolder = holder;
+        videoSurface = holder.getSurface();
     }
 
     @Override
-    public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        videoHolder = holder;
+        videoSurface = holder.getSurface();
         if (currentVideoWidth > 0 && currentVideoHeight > 0) {
             applyCenterCropTransform(currentVideoWidth, currentVideoHeight, letterboxZoom);
         }
     }
 
     @Override
-    public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+    public void surfaceDestroyed(SurfaceHolder holder) {
         releasePlayers();
-        if (videoSurface != null) {
-            try { videoSurface.release(); } catch (Exception ignored) {}
-            videoSurface = null;
-        }
-        return true;
-    }
-
-    @Override
-    public void onSurfaceTextureUpdated(SurfaceTexture surface) {
+        videoHolder = null;
+        videoSurface = null;
     }
 }

@@ -469,7 +469,8 @@ public class YouTubeExtractor {
                     else if (h <= 720) score += h * 3;
                     else score += (2000 - h);
                     if (is128kAudio) score += 800;
-                    if (bw > 0 && bw <= 4500000L) score += 400;
+                    if (bw > 0 && bw <= 2800000L) score += 1200;
+                    else if (bw > 0 && bw <= 4500000L) score += 400;
 
                     if (score > bestScore) {
                         bestScore = score;
@@ -490,16 +491,6 @@ public class YouTubeExtractor {
                 chosenAudioLine = audioLines.values().iterator().next();
             }
 
-            String audioUpstreamUri = null;
-            if (chosenAudioLine != null) {
-                audioUpstreamUri = extractAttr(chosenAudioLine, "URI");
-                if (!audioUpstreamUri.isEmpty()) {
-                    chosenAudioLine = chosenAudioLine.replace("URI=\"" + audioUpstreamUri + "\"", "URI=\"__NUVIO_AUDIO_URI__\"");
-                } else {
-                    audioUpstreamUri = null;
-                }
-            }
-
             StringBuilder sb = new StringBuilder();
             sb.append("#EXTM3U\n");
             sb.append("#EXT-X-INDEPENDENT-SEGMENTS\n");
@@ -507,9 +498,9 @@ public class YouTubeExtractor {
                 sb.append(chosenAudioLine).append("\n");
             }
             sb.append(cleanStreamInf).append("\n");
-            sb.append("__NUVIO_VIDEO_URI__\n");
+            sb.append(bestVariantUri).append("\n");
 
-            return LocalHlsProxy.registerHlsStream(sb.toString(), bestVariantUri, audioUpstreamUri, userAgent);
+            return LocalHlsProxy.registerMasterPlaylist(sb.toString());
         } catch (Exception e) {
             Log.w(TAG, "HLS proxy build failed: " + e.getMessage());
             return null;

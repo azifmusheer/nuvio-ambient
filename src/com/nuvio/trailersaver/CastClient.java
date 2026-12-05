@@ -37,7 +37,7 @@ public class CastClient {
     private static final String TAG = "NuvioTrailers";
     private static final String PREFS = "nuvio_cast_cache";
     private static final long CACHE_TTL_MS = 14L * 24L * 60L * 60L * 1000L;
-    private static final int MAX_CAST = 7;
+    private static final int MAX_CAST = 5;
 
     private static final String TMDB_BASE = "https://api.themoviedb.org/3";
     private static final String TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w185";
